@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 import { installerFileNames } from "./installer-files.ts";
-import { validateAssetTargets } from "./installer-assets.ts";
+import {
+  checkCompanionFileLimit,
+  companionFileLimit,
+  validateAssetTargets,
+} from "./installer-assets.ts";
 import { validLibraryInputPath } from "./installer-input-paths.ts";
 
 export function companionName(name: string) {
@@ -106,6 +110,7 @@ export async function resolveFilesystemCompanion(
   listZip: (source: string) => Promise<string[]>,
 ) {
   const { path: source, kind, archiveEntry } = selection;
+  const maxFiles = companionFileLimit();
   const name = companionName(selection.name);
   const { zip, backend, info } = await filesystemCompanionSource(
     source,
@@ -156,13 +161,12 @@ export async function resolveFilesystemCompanion(
           throw new Error(
             "Companion folders cannot contain symbolic links or special files.",
           );
-        if (targets.length > 20_000)
-          throw new Error("Too many companion files.");
+        checkCompanionFileLimit(targets.length, maxFiles);
       }
     }
     await walk("");
   }
-  validateAssetTargets(targets);
+  validateAssetTargets(targets, maxFiles);
   return {
     source,
     backend,

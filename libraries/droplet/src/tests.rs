@@ -6,7 +6,7 @@ use std::path::Path;
 use test_generator::test_resources;
 use tokio::io::SimplexStream;
 
-use crate::manifest::{ManifestWriterFactory, generate_manifest_rusty};
+use crate::manifest::{generate_manifest_rusty, ManifestWriterFactory};
 
 #[test_resources("testfiles/**/*.7z")]
 fn manifest_gen(resource: &str) {
@@ -234,12 +234,10 @@ mod archive_reader {
         let files = backend.list_files().await.unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].relative_filename, "Setup Launcher.exe");
-        assert!(
-            backend
-                .peek_file("not-in-this-version.dll".into())
-                .await
-                .is_err()
-        );
+        assert!(backend
+            .peek_file("not-in-this-version.dll".into())
+            .await
+            .is_err());
         let mut reader = backend.reader(&files[0], 0, 9).await.unwrap();
         assert_eq!(read_all(&mut *reader, 7).await, b"installer");
         drop(reader);
@@ -358,12 +356,10 @@ mod archive_reader {
             .unwrap();
         let mut reader = backend.reader(&file, 7, 37).await.unwrap();
         assert_eq!(read_all(&mut *reader, 5).await, bytes[7..37]);
-        assert!(
-            backend
-                .reader(&file, 3, bytes.len() as u64 + 1)
-                .await
-                .is_err()
-        );
+        assert!(backend
+            .reader(&file, 3, bytes.len() as u64 + 1)
+            .await
+            .is_err());
         assert!(backend.peek_file("game/play.exe".into()).await.is_err());
     }
 
@@ -410,7 +406,7 @@ mod archive_reader {
 
     #[tokio::test]
     async fn selected_zip_manifest_streams_only_the_requested_entry() {
-        use crate::manifest::{ManifestWriterFactory, generate_selected_manifest};
+        use crate::manifest::{generate_selected_manifest, ManifestWriterFactory};
         let archive = TempZip::new(&zip_stored(&[
             ("data/Mario Kart World.nup", b"only this entry"),
             ("unrelated.bin", b"not this entry"),
@@ -433,6 +429,136 @@ mod archive_reader {
             .collect();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].filename, "data/Mario Kart World.nup");
+    }
+
+    #[tokio::test]
+    async fn large_companion_zip_and_directory_use_normal_chunks() {
+        use crate::manifest::{generate_selected_manifest, ManifestWriterFactory};
+        use sha2::{Digest, Sha256};
+        use std::io::{Cursor, Write};
+
+        struct TempTree(PathBuf);
+        impl Drop for TempTree {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        const FILES: usize = 29_149;
+        let tree = TempTree(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        std::fs::create_dir_all(tree.0.join("data")).unwrap();
+        let names: Vec<_> = (0..FILES).map(|i| format!("data/{i:05}.bin")).collect();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (index, name) in names.iter().enumerate() {
+            let data = (index as u32).to_le_bytes();
+            std::fs::write(tree.0.join(name), data).unwrap();
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&data).unwrap();
+        }
+        let archive = TempZip::new(&zip.finish().unwrap().into_inner());
+
+        for source in [tree.0.as_path(), archive.path()] {
+            let manifest = generate_selected_manifest(
+                source,
+                &names,
+                |_| {},
+                |_| {},
+                None::<&dyn ManifestWriterFactory<Writer = tokio::io::SimplexStream>>,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(manifest.version, "2");
+            assert!(manifest.archive.is_none());
+            assert_eq!(manifest.size, FILES as u64 * 4);
+            assert_eq!(
+                manifest.chunks.len(),
+                FILES.div_ceil(crate::manifest::MAX_FILE_COUNT)
+            );
+            assert_eq!(
+                manifest
+                    .chunks
+                    .values()
+                    .map(|chunk| chunk.files.len())
+                    .sum::<usize>(),
+                FILES
+            );
+
+            // A later chunk can be fetched on its own after skipping all the
+            // others, as happens when the client resumes from checkpoints.
+            let last_name = names.last().unwrap();
+            let chunk = manifest
+                .chunks
+                .values()
+                .find(|chunk| chunk.files.iter().any(|file| &file.filename == last_name))
+                .unwrap();
+            let backend: Box<dyn VersionBackend + Send + Sync> = if source.is_dir() {
+                crate::versions::create_backend_constructor(source).unwrap()().unwrap()
+            } else {
+                Box::new(
+                    ZipVersionBackend::indexed_zip(source.to_path_buf())
+                        .await
+                        .unwrap(),
+                )
+            };
+            let mut hash = Sha256::new();
+            for entry in &chunk.files {
+                let file = VersionFile {
+                    relative_filename: entry.filename.clone(),
+                    permission: 0,
+                    size: 0,
+                };
+                let mut reader = backend
+                    .reader(
+                        &file,
+                        entry.start as u64,
+                        (entry.start + entry.length) as u64,
+                    )
+                    .await
+                    .unwrap();
+                hash.update(read_all(&mut *reader, 8).await);
+            }
+            assert_eq!(hex::encode(hash.finalize()), chunk.checksum);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zip_selected_as_a_filesystem_file_is_served_unchanged() {
+        use crate::manifest::{generate_selected_manifest, ManifestWriterFactory};
+        let bytes = zip_stored(&[
+            ("game/data.bin", b"installer input"),
+            ("other.bin", b"other bytes"),
+        ]);
+        let archive = TempZip::new(&bytes);
+        let parent = archive.path().parent().unwrap();
+        let filename = archive.path().file_name().unwrap().to_str().unwrap();
+        let manifest = generate_selected_manifest(
+            parent,
+            &[filename.into()],
+            |_| {},
+            |_| {},
+            None::<&dyn ManifestWriterFactory<Writer = tokio::io::SimplexStream>>,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(manifest.version, "2");
+        assert!(manifest.archive.is_none());
+        assert_eq!(manifest.size, bytes.len() as u64);
+        let entries: Vec<_> = manifest
+            .chunks
+            .values()
+            .flat_map(|chunk| &chunk.files)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].filename, filename);
+
+        let backend = crate::versions::create_backend_constructor(parent).unwrap()().unwrap();
+        let file = backend.peek_file(filename.into()).await.unwrap();
+        let mut reader = backend.reader(&file, 0, file.size).await.unwrap();
+        assert_eq!(read_all(&mut *reader, 32).await, bytes);
     }
 
     #[tokio::test]

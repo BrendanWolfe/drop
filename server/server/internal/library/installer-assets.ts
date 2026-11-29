@@ -14,7 +14,26 @@ export type InstallerAssetSelection = {
   archiveEntry?: string;
 };
 export const installerAssetPrefix = "installer-asset-";
-const maxFiles = 20_000;
+const defaultMaxFiles = 100_000;
+
+export function companionFileLimit(
+  value = process.env.DROP_INSTALLER_ASSET_MAX_FILES,
+) {
+  if (value === undefined || value === "") return defaultMaxFiles;
+  const count = Number(value);
+  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(count) || count < 1)
+    throw new Error(
+      "DROP_INSTALLER_ASSET_MAX_FILES must be a positive integer.",
+    );
+  return count;
+}
+
+export function checkCompanionFileLimit(count: number, limit: number) {
+  if (count > limit)
+    throw new Error(
+      `Companion contains at least ${count} files; the server limit is ${limit} (DROP_INSTALLER_ASSET_MAX_FILES).`,
+    );
+}
 
 function safePath(name: string) {
   if (!validLibraryInputPath(name)) throw new Error("Invalid companion path.");
@@ -54,6 +73,7 @@ export async function resolveInstallerAsset(
   selection: InstallerAssetSelection,
   list: (source: string) => Promise<string[]>,
 ) {
+  const maxFiles = companionFileLimit();
   const { resolved, stat } = await libraryEntry(base, selection.source);
   const isFolder = selection.kind === "folder";
   let sourcePath: string;
@@ -91,14 +111,13 @@ export async function resolveInstallerAsset(
           throw new Error(
             "Companion folders cannot contain symbolic links or special files.",
           );
-        if (targets.length > maxFiles)
-          throw new Error("Too many companion files.");
+        checkCompanionFileLimit(targets.length, maxFiles);
       }
     }
     if (isFolder) await walk(targetPath);
     else targets.push(targetPath);
   }
-  validateAssetTargets(targets);
+  validateAssetTargets(targets, maxFiles);
   return {
     source,
     sourcePath,
@@ -108,22 +127,33 @@ export async function resolveInstallerAsset(
   };
 }
 
-export function validateAssetTargets(targets: string[]) {
-  if (!targets.length || targets.length > maxFiles)
-    throw new Error("The companion must contain between 1 and 20,000 files.");
-  const seen = new Set<string>();
+export function validateAssetTargets(
+  targets: string[],
+  maxFiles = companionFileLimit(),
+) {
+  if (!targets.length)
+    throw new Error("No files found in the selected companion.");
+  checkCompanionFileLimit(targets.length, maxFiles);
+  const seen = new Map<string, { name: string; directory: boolean }>();
   for (const raw of targets) {
-    const name = safePath(zipPath(raw)).toLowerCase();
-    if (seen.has(name))
-      throw new Error("The companion contains duplicate file names.");
-    seen.add(name);
-  }
-  for (const name of seen) {
+    const name = safePath(zipPath(raw));
     const parts = name.split("/");
-    while (parts.length > 1) {
-      parts.pop();
-      if (seen.has(parts.join("/")))
-        throw new Error("A companion file and folder share a name.");
+    let prefix = "";
+    for (const [index, part] of parts.entries()) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      const key = prefix.toLowerCase();
+      const directory = index < parts.length - 1;
+      const existing = seen.get(key);
+      if (existing) {
+        if (existing.directory !== directory)
+          throw new Error("A companion file and folder share a name.");
+        if (!directory)
+          throw new Error("The companion contains duplicate file names.");
+        if (existing.name !== prefix)
+          throw new Error("Companion folder names differ only by case.");
+      } else {
+        seen.set(key, { name: prefix, directory });
+      }
     }
   }
 }

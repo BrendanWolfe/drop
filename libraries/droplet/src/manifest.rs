@@ -2,10 +2,10 @@ use std::{collections::HashMap, ops::Not, path::Path};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-pub use droplet_types::{ARCHIVE_MANIFEST_VERSION, ChunkData, FileEntry, Manifest};
+pub use droplet_types::{ChunkData, FileEntry, Manifest, ARCHIVE_MANIFEST_VERSION};
 use futures::StreamExt;
 use hex::ToHex as _;
-use humansize::{BINARY, format_size};
+use humansize::{format_size, BINARY};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::io::{AsyncReadExt as _, AsyncWrite};
@@ -15,7 +15,8 @@ pub const CHUNK_SIZE: u64 = 1024 * 1024 * 64;
 pub const MAX_FILE_COUNT: usize = 512;
 
 use crate::versions::{
-    create_backend_constructor,
+    archive_backend::ZipVersionBackend,
+    create_backend_constructor, is_zip_file,
     types::{VersionBackend, VersionFile},
 };
 
@@ -56,9 +57,15 @@ where
     ProgFn: Fn(f32),
     Writer: AsyncWrite + Unpin,
 {
-    let backend = create_backend_constructor(dir).ok_or(anyhow!(
-        "Could not create backend for path. Is this structure supported?"
-    ))?()?;
+    let dir = dir.as_ref();
+    let backend: Box<dyn VersionBackend + Send + Sync> =
+        if !selected_files.is_empty() && is_zip_file(dir) {
+            Box::new(ZipVersionBackend::indexed_zip(dir.to_path_buf()).await?)
+        } else {
+            create_backend_constructor(dir).ok_or(anyhow!(
+                "Could not create backend for path. Is this structure supported?"
+            ))?()?
+        };
     generate_backend_manifest(
         backend.as_ref(),
         selected_files,
@@ -155,7 +162,7 @@ where
     ProgFn: Fn(f32),
 {
     use crate::versions::raw_archive_backend::RawArchiveBackend;
-    use droplet_types::{ARCHIVE_MANIFEST_VERSION, ArchiveMetadata};
+    use droplet_types::{ArchiveMetadata, ARCHIVE_MANIFEST_VERSION};
 
     let path = path.as_ref();
     let backend = RawArchiveBackend::new(path.to_path_buf())?;
@@ -190,11 +197,9 @@ fn inspect_archive(path: &Path) -> anyhow::Result<u64> {
         .unwrap_or("")
         .to_lowercase();
     anyhow::ensure!(
-        [
-            ".rar", ".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz"
-        ]
-        .iter()
-        .any(|ext| name.ends_with(ext)),
+        [".rar", ".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz"]
+            .iter()
+            .any(|ext| name.ends_with(ext)),
         "Archive download mode supports single-file RAR, ZIP, 7z and tar archives"
     );
     // Multipart RARs cannot be installed from a single downloaded payload.
@@ -339,7 +344,9 @@ where
     let futures = chunks.into_iter().enumerate().map(|(index, chunk)| {
         // To make the borrow checker happy
         async move {
-            let mut read_buf = vec![0; 1024 * 1024 * 64];
+            // The chunk size does not dictate the buffer size. Bound memory per
+            // concurrent reader even for manifests with thousands of entries.
+            let mut read_buf = vec![0; 1024 * 1024];
 
             let uuid = uuid::Uuid::new_v4().to_string();
             let mut hasher = Sha256::new();

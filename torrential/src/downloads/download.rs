@@ -2,7 +2,10 @@ use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use droplet_rs::{
     manifest::Manifest,
-    versions::{create_backend_constructor, types::VersionBackend},
+    versions::{
+        archive_backend::ZipVersionBackend, create_backend_constructor, is_zip_file,
+        types::VersionBackend,
+    },
 };
 use log::warn;
 use reqwest::StatusCode;
@@ -38,7 +41,7 @@ pub async fn create_download_context(
 ) -> Result<DownloadContext, ErrorOption> {
     let version_data = fetch_version_data(app_state, game_id, version_id.clone()).await?;
 
-    let backend = create_backend(&version_data)?;
+    let backend = create_backend(&version_data).await?;
 
     let download_context = DownloadContext {
         manifest: convert_protobuf_manifest(version_data.manifest.unwrap()),
@@ -49,7 +52,7 @@ pub async fn create_download_context(
     Ok(download_context)
 }
 
-fn create_backend(
+async fn create_backend(
     version_data: &VersionResponse,
 ) -> Result<Box<dyn VersionBackend + Send + Sync>, StatusCode> {
     let options = serde_json::from_str::<Value>(&version_data.source.options)
@@ -87,6 +90,14 @@ fn create_backend(
     {
         return droplet_rs::versions::raw_archive_backend::RawArchiveBackend::new(version_path)
             .map(|backend| Box::new(backend) as Box<dyn VersionBackend + Send + Sync>)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    if options["installerAsset"].as_bool() == Some(true) && is_zip_file(&version_path) {
+        return ZipVersionBackend::indexed_zip(version_path)
+            .await
+            .map(|backend| Box::new(backend) as Box<dyn VersionBackend + Send + Sync>)
+            .inspect_err(|error| warn!("failed to index companion ZIP: {error:#}"))
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
     }
 

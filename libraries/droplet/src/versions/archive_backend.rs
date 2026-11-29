@@ -8,22 +8,41 @@ use libarchive_drop::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use super::zip_index::ZipIndex;
 use crate::versions::types::{MinimumFileObject, VersionBackend, VersionFile};
 
 pub struct ZipVersionBackend {
     path: PathBuf,
     strict: bool,
+    index: Option<ZipIndex>,
 }
 impl ZipVersionBackend {
     pub fn new(path: PathBuf) -> anyhow::Result<Self> {
         Ok(Self {
             path,
             strict: false,
+            index: None,
         })
     }
 
     pub fn strict_zip(path: PathBuf) -> Self {
-        Self { path, strict: true }
+        Self {
+            path,
+            strict: true,
+            index: None,
+        }
+    }
+
+    pub async fn indexed_zip(path: PathBuf) -> anyhow::Result<Self> {
+        tokio::task::spawn_blocking(move || {
+            let index = Some(ZipIndex::open(&path)?);
+            Ok(Self {
+                path,
+                strict: true,
+                index,
+            })
+        })
+        .await?
     }
 
     fn open_archive(&self) -> Result<FileReader, anyhow::Error> {
@@ -134,25 +153,44 @@ impl VersionBackend for ZipVersionBackend {
         start: u64,
         end: u64,
     ) -> anyhow::Result<Box<dyn MinimumFileObject>> {
-        let mut archive = self.open_archive()?;
-
-        // Find entry in archive
-        loop {
-            let entry = match archive.next_header() {
-                Some(v) => v,
-                None => return Err(anyhow!("entry not found:{}", file.relative_filename)),
-            };
-            if entry.pathname() == file.relative_filename
-                && matches!(entry.filetype(), FileType::RegularFile)
-            {
-                break;
-            }
-        }
-
         anyhow::ensure!(
             start == 0,
             "ZIP entries must be streamed from the beginning"
         );
+        if let Some(reader) = self
+            .index
+            .as_ref()
+            .and_then(|index| index.reader(self.path.clone(), file, end))
+        {
+            return Ok(reader);
+        }
+        let mut archive = self.open_archive()?;
+
+        // Find entry in archive
+        loop {
+            let entry = match if self.strict {
+                archive.next_header_checked()?
+            } else {
+                archive.next_header()
+            } {
+                Some(v) => v,
+                None => return Err(anyhow!("entry not found:{}", file.relative_filename)),
+            };
+            if entry.pathname() == file.relative_filename {
+                if self.strict {
+                    droplet_types::archive_relative_path(entry.pathname())?;
+                    anyhow::ensure!(
+                        entry.hardlink().is_none()
+                            && matches!(entry.filetype(), FileType::RegularFile),
+                        "ZIP companions cannot contain links or special entries"
+                    );
+                } else if !matches!(entry.filetype(), FileType::RegularFile) {
+                    continue;
+                }
+                break;
+            }
+        }
+
         Ok(Box::new(
             ArchiveReader {
                 archive,

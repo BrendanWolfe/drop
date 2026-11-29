@@ -181,7 +181,10 @@ Also starts the recieve subroutine
 */
 pub async fn create_drop_server() -> Result<Arc<DropServer>, anyhow::Error> {
     let server = TcpListener::bind("127.0.0.1:33148").await?;
+    accept_drop_server(server).await
+}
 
+pub async fn accept_drop_server(server: TcpListener) -> Result<Arc<DropServer>, anyhow::Error> {
     let (drop_stream, _) = server.accept().await?;
 
     let (read, write) = drop_stream.into_split();

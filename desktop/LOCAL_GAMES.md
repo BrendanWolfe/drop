@@ -54,9 +54,22 @@ the installer, not in the companion list. Existing loose-file bundles stay as-is
 (colon-separated on Linux) and mount those roots read-only at identical paths
 for Drop Server and Torrential. Only point this at payload directories, never
 secrets or a whole filesystem. Paths in, or containing, a game library aren't
-allowed. Choose **Folder** to unpack a ZIP; an optional ZIP-relative path selects
-a single file or subfolder. Drop indexes the original files in place; keep them
-unchanged and available. Re-import as a new version when they change.
+allowed. For a ZIP, choose **Keep ZIP unchanged** if the installer accepts the
+archive directly. Drop downloads the original `.zip` as one file without opening
+it. To unpack it instead, choose **Extract one file** and enter its ZIP-relative
+path, or choose **Extract a folder or the whole ZIP** and leave the path empty
+for the whole archive. For `Bloodborne.zip` with a `CUSA03173` wrapper, enter
+`CUSA03173` as the folder inside the ZIP. For `CUSA03173.zip` with `eboot.bin` at
+its root, leave that field blank. Both default to `CUSA03173/eboot.bin` on disk.
+Keep the source files unchanged and available. Re-import as a new version when
+they change.
+
+Loose folders and folders selected inside ZIPs use the same chunked download
+queue as library games. Pause and resume from Downloads; after canceling an
+incomplete companion, **Download missing files** reuses its completed chunks.
+ZIP entries are sent as file data and written directly to the companion folder,
+not downloaded as a ZIP for desktop extraction. The server allows up to 100,000
+files per companion by default; set `DROP_INSTALLER_ASSET_MAX_FILES` to change it.
 
 On the desktop, use **Copy path** once the companion finishes, or **Download
 missing files** to retry an interrupted companion. Removing the installer
@@ -70,7 +83,9 @@ another library game. Drop reuses that version's downloaded files if available.
 Otherwise it adds the source game to the player's library and queues just the
 selected file, folder, or whole game, without installing its emulators. Use
 **Update** on the source game's page to finish installing it. Drop does not
-replace a different installed version automatically.
+replace a different installed version automatically. If that version has the
+same relative file, **Copy installed path** offers it with a warning. This does
+not satisfy the pin; switch to the pinned version to use the normal **Copy path**.
 The companion label does not rename or copy files inside a pinned game installation.
 
 Admins can set an optional **Expected launch file**, such as `bin/Game.exe`.
@@ -80,6 +95,30 @@ the installer package does not remove the installed game files.
 For an emulated installer, choose a compatible pinned emulator when importing.
 Drop installs it as a Play dependency, not as part of the setup command. In
 **Locate game** you can select a game file or use the game folder itself.
+
+### Dev release verification
+
+Test with matching dev Desktop and Server/Torrential builds on a non-production
+server. Install the dev desktop beside stable and confirm separate app data and
+download directories before connecting it.
+
+- Import the 29,149-file Bloodborne tree as a single companion from a loose folder
+  and each ZIP layout above. Pause/resume and cancel/retry after at least one
+  chunk finishes. Compare chunk IDs in the depot's HTTP access log: only unfinished
+  chunks should be requested again. Compare relative file names and SHA-256 hashes
+  against the source tree. **Copy path** should become available only at completion
+  and point to `CUSA03173`, not `.drop-installer-assets` or its managed subdirectory.
+- Choose **Keep ZIP unchanged** and compare the copied ZIP's SHA-256 to the source.
+  Separately choose **Extract one file** and check that only the named entry lands
+  in the companion payload.
+- Pin `Mario Kart World.nup` from an exact library version. Test with that version
+  installed (no transfer), with no version installed (only the selected payload,
+  no emulator queued, and **Update** can finish the source game), and with a
+  different version installed (no overwrite; **Copy installed path** warns about
+  the mismatch if the same relative file exists).
+- Run setup, then **Locate game → Play** through shadPS4. Remove the installer
+  download and check that the located game still exists. Check **Run installer
+  again**, an existing loose-file bundle, and an ordinary game download separately.
 
 ## Administrator downloads page
 

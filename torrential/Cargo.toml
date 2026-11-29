@@ -63,6 +63,8 @@ harness = false
 criterion = { version = "0.8.0", features = ["async", "async_tokio"] }
 rand = "0.9.3"
 tempfile = "3.23.0"
+sha2 = "0.10.9"
+zip = { version = "=9.3.0", default-features = false, features = ["deflate-flate2"] }
 
 [build-dependencies]
 protobuf-codegen = "3.7.2"

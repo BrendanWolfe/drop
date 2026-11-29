@@ -302,27 +302,72 @@
               placeholder="/companions/Game.zip"
               class="mt-1 block w-full rounded-md border-0 bg-zinc-950 px-3 py-2"
           /></label>
-          <label class="block"
+          <label v-if="!isCompanionZip(input.path)" class="block"
             >Download as
             <select
               v-model="input.kind"
               class="ml-2 rounded-md border-zinc-700 bg-zinc-950"
             >
               <option value="file">File</option>
-              <option value="folder">Folder (or unpack ZIP)</option>
+              <option value="folder">Folder</option>
             </select></label
           >
-          <label v-if="/\.zip$/i.test(input.path)" class="block"
-            >Path inside ZIP (optional)<input
+          <label v-else class="block">
+            {{ $t("library.admin.import.version.installer.zipDelivery") }}
+            <select
+              v-model="input.zipMode"
+              class="ml-2 min-h-10 rounded-md border-zinc-700 bg-zinc-950"
+            >
+              <option value="keep">
+                {{ $t("library.admin.import.version.installer.keepZip") }}
+              </option>
+              <option value="file">
+                {{
+                  $t("library.admin.import.version.installer.extractZipFile")
+                }}
+              </option>
+              <option value="folder">
+                {{
+                  $t("library.admin.import.version.installer.extractZipFolder")
+                }}
+              </option>
+            </select>
+          </label>
+          <p
+            v-if="isCompanionZip(input.path) && input.zipMode === 'keep'"
+            class="text-xs text-zinc-400"
+          >
+            {{ $t("library.admin.import.version.installer.keepZipHelp") }}
+          </p>
+          <label
+            v-if="isCompanionZip(input.path) && input.zipMode !== 'keep'"
+            class="block"
+          >
+            {{
+              input.zipMode === "file"
+                ? $t("library.admin.import.version.installer.zipFilePath")
+                : $t("library.admin.import.version.installer.zipFolderPath")
+            }}
+            <input
               v-model="input.archiveEntry"
               maxlength="1024"
-              placeholder="Leave blank for the entire ZIP"
+              :placeholder="
+                input.zipMode === 'file'
+                  ? $t('library.admin.import.version.installer.zipFileExample')
+                  : $t(
+                      'library.admin.import.version.installer.zipFolderExample',
+                    )
+              "
+              :required="input.zipMode === 'file'"
               class="mt-1 block w-full rounded-md border-0 bg-zinc-950 px-3 py-2"
           /></label>
           <label class="block"
             >Name on disk<input
               v-model="input.name"
               maxlength="240"
+              :placeholder="
+                filesystemCompanionSelection({ ...input, name: '' }).name
+              "
               class="mt-1 block w-full rounded-md border-0 bg-zinc-950 px-3 py-2"
           /></label>
           <button
@@ -558,6 +603,11 @@ import { GameType } from "~/prisma/client/enums";
 import type { ImportVersion } from "~/server/api/v1/admin/import/version/index.post";
 import type { VersionGuess } from "~/server/internal/library";
 import type { LibraryInput } from "~/server/internal/library/installer-input-paths";
+import {
+  filesystemCompanionSelection,
+  isCompanionZip,
+  type FilesystemCompanionDraft,
+} from "~/utils/installer-companion";
 
 definePageMeta({
   layout: "admin",
@@ -609,19 +659,17 @@ const installerFlow = computed(
     versionSettings.value.onlySetup &&
     (isEmulated || locateAfterSetup.value || installerPackage.value),
 );
-const filesystemInputs = ref<
-  Array<
-    NonNullable<
-      typeof ImportVersion.infer.installerFlow
-    >["filesystemInputs"][number] & { key: number }
-  >
->([]);
+const filesystemInputs = ref<Array<FilesystemCompanionDraft & { key: number }>>(
+  [],
+);
 let nextInputKey = 0;
 function addFilesystemInput() {
   filesystemInputs.value.push({
     path: "",
     kind: "folder",
     name: "",
+    archiveEntry: "",
+    zipMode: "folder",
     key: nextInputKey++,
   });
 }
@@ -665,6 +713,18 @@ async function startImport() {
 
   if (!versionSettings.value) return;
   try {
+    if (
+      installerFlow.value &&
+      filesystemInputs.value.some(
+        (input) =>
+          isCompanionZip(input.path) &&
+          input.zipMode === "file" &&
+          !input.archiveEntry.trim(),
+      )
+    )
+      throw new Error(
+        t("library.admin.import.version.installer.zipFileRequired"),
+      );
     const taskId = await $dropFetch("/api/v1/admin/import/version", {
       method: "POST",
       body: {
@@ -695,14 +755,7 @@ async function startImport() {
                   }),
                 ),
                 filesystemInputs: filesystemInputs.value.map(
-                  ({ path, kind, name, archiveEntry }) => ({
-                    path,
-                    kind,
-                    name,
-                    archiveEntry: /\.zip$/i.test(path)
-                      ? archiveEntry || undefined
-                      : undefined,
-                  }),
+                  filesystemCompanionSelection,
                 ),
               },
             }

@@ -13,6 +13,14 @@ use crate::versions::archive_backend::ZipVersionBackend;
 pub mod archive_backend;
 pub mod path_backend;
 pub mod raw_archive_backend;
+mod zip_index;
+
+pub fn is_zip_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        && path.is_file()
+}
 
 pub fn _list_files(vec: &mut Vec<PathBuf>, path: &Path) -> Result<()> {
     if metadata(path)?.is_dir() {

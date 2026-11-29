@@ -2,8 +2,8 @@ use database::{
     Database, DownloadableMetadata, GameDownloadStatus, borrow_db_checked, borrow_db_mut_checked,
     db::DATA_ROOT_DIR,
     models::data::{
-        ArchiveInstall, ArchiveState, InstalledGameType, InstallerLibraryInput, InstallerLocation,
-        LocalGame,
+        ArchiveInstall, ArchiveState, InstalledGameType, InstallerLibraryInput,
+        InstallerLibraryInputKind, InstallerLocation, LocalGame,
     },
     platform::Platform,
 };
@@ -206,6 +206,7 @@ pub struct ResolvedInstallerLibraryInput {
     #[serde(flatten)]
     input: InstallerLibraryInput,
     copy_path: Option<String>,
+    installed_copy_path: Option<String>,
     status: LibraryInputStatus,
 }
 
@@ -263,17 +264,36 @@ pub(crate) fn installed_library_input(
         .ok_or(LibraryInputStatus::Missing)
 }
 
+/// A manual clipboard option, not a substitute for the pinned companion in the queue.
+fn alternate_installed_library_file(
+    db: &Database,
+    input: &InstallerLibraryInput,
+) -> Option<PathBuf> {
+    if input.kind != InstallerLibraryInputKind::File {
+        return None;
+    }
+    let installed = db.applications.installed_game_version.get(&input.game_id)?;
+    if installed.version == input.version_id {
+        return None;
+    }
+    installed_library_input(
+        db,
+        &InstallerLibraryInput {
+            version_id: installed.version.clone(),
+            ..input.clone()
+        },
+    )
+    .ok()
+}
+
 #[cfg(test)]
 mod library_input_tests {
     use super::*;
-    use database::{
-        DownloadType,
-        models::data::{InstallerLibraryInputKind, UserConfiguration},
-    };
+    use database::{DownloadType, models::data::UserConfiguration};
     use games::downloads::drop_data::DropData;
 
     #[test]
-    fn only_the_pinned_complete_install_can_supply_a_rom() {
+    fn a_different_version_can_be_copied_manually_but_cannot_satisfy_the_pin() {
         let temp = tempfile::tempdir().unwrap();
         let mut db = Database::new(temp.path(), None, temp.path().join("cache"));
         let folder = temp.path().join("roms");
@@ -312,6 +332,8 @@ mod library_input_tests {
             installed_library_input(&db, &input),
             Err(LibraryInputStatus::WrongVersion)
         );
+        assert_eq!(alternate_installed_library_file(&db, &input), None);
+        let pinned_input = input.clone();
         input.version_id = meta.version.clone();
         assert_eq!(
             installed_library_input(&db, &input),
@@ -328,7 +350,37 @@ mod library_input_tests {
         .write();
         assert_eq!(
             installed_library_input(&db, &input),
-            Ok(fs::canonicalize(rom).unwrap())
+            Ok(fs::canonicalize(&rom).unwrap())
+        );
+        assert_eq!(
+            installed_library_input(&db, &pinned_input),
+            Err(LibraryInputStatus::WrongVersion)
+        );
+        assert_eq!(
+            alternate_installed_library_file(&db, &pinned_input),
+            Some(fs::canonicalize(&rom).unwrap())
+        );
+        assert_eq!(alternate_installed_library_file(&db, &input), None);
+        assert_eq!(
+            alternate_installed_library_file(
+                &db,
+                &InstallerLibraryInput {
+                    path: "missing.z64".into(),
+                    ..pinned_input.clone()
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            alternate_installed_library_file(
+                &db,
+                &InstallerLibraryInput {
+                    kind: InstallerLibraryInputKind::Folder,
+                    path: String::new(),
+                    ..pinned_input.clone()
+                }
+            ),
+            None
         );
         db.applications.transient_statuses.insert(
             meta.clone(),
@@ -340,6 +392,7 @@ mod library_input_tests {
             installed_library_input(&db, &input),
             Err(LibraryInputStatus::Busy)
         );
+        assert_eq!(alternate_installed_library_file(&db, &pinned_input), None);
     }
 }
 
@@ -362,9 +415,16 @@ pub fn fetch_installer_library_inputs(
                 ),
                 Err(status) => (None, status),
             };
+            let installed_copy_path = if status == LibraryInputStatus::WrongVersion {
+                alternate_installed_library_file(&db, input)
+                    .map(|path| installer_picker_path(&path, &id, meta.target_platform))
+            } else {
+                None
+            };
             ResolvedInstallerLibraryInput {
                 input: input.clone(),
                 copy_path,
+                installed_copy_path,
                 status,
             }
         })
@@ -372,66 +432,86 @@ pub fn fetch_installer_library_inputs(
 }
 
 #[tauri::command]
-pub fn fetch_installer_companion_files(id: String) -> Result<Vec<InstallerCompanionFile>, String> {
-    let db = borrow_db_checked();
-    let meta = installer_package_meta(&db, &id)?;
-    if !matches!(
-        db.applications.game_statuses.get(&id),
-        Some(GameDownloadStatus::Installed {
-            install_type: InstalledGameType::Installed | InstalledGameType::SetupRequired,
-            ..
+pub async fn fetch_installer_companion_files(
+    id: String,
+) -> Result<Vec<InstallerCompanionFile>, String> {
+    let (root, version, platform, queued_assets) = {
+        let db = borrow_db_checked();
+        let meta = installer_package_meta(&db, &id)?;
+        if !matches!(
+            db.applications.game_statuses.get(&id),
+            Some(GameDownloadStatus::Installed {
+                install_type: InstalledGameType::Installed | InstalledGameType::SetupRequired,
+                ..
+            })
+        ) {
+            return Ok(vec![]);
+        }
+        let version = &db.applications.game_versions[&meta.version];
+        let queued_assets = db
+            .applications
+            .transient_statuses
+            .keys()
+            .filter(|item| {
+                item.id == id && item.download_type == database::DownloadType::InstallerAsset
+            })
+            .map(|item| item.version.clone())
+            .collect::<std::collections::HashSet<_>>();
+        (
+            db.applications.resolve_install_path(meta)?,
+            version.clone(),
+            meta.target_platform,
+            queued_assets,
+        )
+    };
+    // Checking a ready folder can stat tens of thousands of files. Don't hold
+    // the application database lock or do that work on the webview thread.
+    tokio::task::spawn_blocking(move || {
+        let legacy_executable = version
+            .setups
+            .iter()
+            .find(|setup| setup.platform == platform)
+            .and_then(|setup| ParsedCommand::parse(setup.command.clone()).ok())
+            .and_then(|command| {
+                Path::new(&command.command)
+                    .file_name()?
+                    .to_str()
+                    .map(str::to_owned)
+            });
+        let mut files: Vec<_> = games::downloads::installer_files::companion_files(
+            &root,
+            &id,
+            version.installer_companion_files.as_deref(),
+            legacy_executable.as_deref(),
+        )
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|(name, path)| InstallerCompanionFile {
+            name,
+            path: Some(installer_picker_path(&path, &id, platform)),
+            asset_id: None,
+            queued: false,
         })
-    ) {
-        return Ok(vec![]);
-    }
-    let root = db.applications.resolve_install_path(meta)?;
-    let version = &db.applications.game_versions[&meta.version];
-    let legacy_executable = version
-        .setups
-        .iter()
-        .find(|setup| setup.platform == meta.target_platform)
-        .and_then(|setup| ParsedCommand::parse(setup.command.clone()).ok())
-        .and_then(|command| {
-            Path::new(&command.command)
-                .file_name()?
-                .to_str()
-                .map(str::to_owned)
-        });
-    let mut files: Vec<_> = games::downloads::installer_files::companion_files(
-        &root,
-        &id,
-        version.installer_companion_files.as_deref(),
-        legacy_executable.as_deref(),
-    )
-    .map_err(|error| error.to_string())?
-    .into_iter()
-    .map(|(name, path)| InstallerCompanionFile {
-        name,
-        path: Some(installer_picker_path(&path, &id, meta.target_platform)),
-        asset_id: None,
-        queued: false,
+        .collect();
+        for asset in &version.installer_assets {
+            let queued = queued_assets.contains(&asset.id);
+            let path = if queued {
+                None
+            } else {
+                games::downloads::installer_files::ready_asset(&root, &id, asset)
+                    .map(|path| installer_picker_path(&path, &id, platform))
+            };
+            files.push(InstallerCompanionFile {
+                name: asset.name.clone(),
+                path,
+                asset_id: Some(asset.id.clone()),
+                queued,
+            });
+        }
+        Ok(files)
     })
-    .collect();
-    for asset in &version.installer_assets {
-        let queued = db.applications.transient_statuses.keys().any(|item| {
-            item.id == id
-                && item.version == asset.id
-                && item.download_type == database::DownloadType::InstallerAsset
-        });
-        let path = if queued {
-            None
-        } else {
-            games::downloads::installer_files::ready_asset(&root, &id, asset)
-                .map(|path| installer_picker_path(&path, &id, meta.target_platform))
-        };
-        files.push(InstallerCompanionFile {
-            name: asset.name.clone(),
-            path,
-            asset_id: Some(asset.id.clone()),
-            queued,
-        });
-    }
-    Ok(files)
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn installer_picker_path(path: &Path, _id: &str, _platform: Platform) -> String {

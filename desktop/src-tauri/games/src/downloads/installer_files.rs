@@ -461,6 +461,59 @@ mod tests {
     }
 
     #[test]
+    fn retry_reuses_completed_chunks_without_exposing_a_partial_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("installer");
+        fs::create_dir(&package).unwrap();
+        let asset = InstallerAsset {
+            id: "asset".into(),
+            name: "CUSA03173".into(),
+            target_path: "CUSA03173".into(),
+            filesystem_key: Some("b".repeat(64)),
+        };
+        let meta = DownloadableMetadata::new(
+            "installer".into(),
+            asset.id.clone(),
+            database::platform::Platform::HOST,
+            database::DownloadType::InstallerAsset,
+        );
+        let (root, _) = prepare_asset_root(&package, &meta, &asset).unwrap();
+        fs::create_dir(root.join(&asset.target_path)).unwrap();
+        fs::write(root.join("CUSA03173/finished.bin"), b"done").unwrap();
+        let data = DropData::read(&root).unwrap();
+        data.set_context("completed-chunk".into(), true);
+        data.write();
+        assert!(ready_asset(&package, "installer", &asset).is_none());
+
+        let retry = super::super::download_agent::GameDownloadAgent::new_installer_asset(
+            meta,
+            &package,
+            &asset,
+            tokio::sync::mpsc::channel(4).0,
+            std::sync::Arc::new(download_manager::depot_manager::DepotManager::new()),
+        )
+        .unwrap();
+        assert_eq!(retry.dropdata.base_path, root);
+        assert_eq!(
+            retry.dropdata.get_contexts().get("completed-chunk"),
+            Some(&true)
+        );
+        assert!(
+            !retry
+                .dropdata
+                .get_contexts()
+                .contains_key("unfinished-chunk")
+        );
+        let mut data = DropData::read(&root).unwrap();
+        data.installer_asset_files = Some([("CUSA03173/finished.bin".into(), 4)].into());
+        data.write();
+        assert_eq!(
+            ready_asset(&package, "installer", &asset),
+            Some(root.join("CUSA03173").canonicalize().unwrap())
+        );
+    }
+
+    #[test]
     fn filesystem_companion_is_reused_by_another_installer_and_survives_removal() {
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("first");

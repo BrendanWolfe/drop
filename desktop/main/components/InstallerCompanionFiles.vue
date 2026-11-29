@@ -75,17 +75,20 @@
             >
             <span v-if="file.source" class="block px-1 text-xs text-zinc-400"
               >{{ file.source.gameName }} · {{ file.source.versionName }} ·
-              {{
-                file.path
-                  ? "Ready to use"
-                  : inputStatus[file.source.status.type]
-              }}</span
+              {{ file.status }}</span
             >
             <span
               v-else-if="file.status"
               class="block px-1 text-xs text-zinc-400"
               >{{ file.status }}</span
             >
+            <span
+              v-if="file.alternate"
+              class="block px-1 text-xs text-amber-200"
+            >
+              This file does not satisfy the version pin. Use it only if it
+              works with this installer.
+            </span>
             <input
               v-if="file.path"
               :value="file.path"
@@ -99,14 +102,20 @@
         <button
           v-if="file.path"
           type="button"
-          :aria-label="`Copy path for ${file.name}`"
+          :aria-label="`${file.alternate ? 'Copy installed path' : 'Copy path'} for ${file.name}`"
           class="min-h-10 min-w-24 shrink-0 rounded-md bg-zinc-700 px-3 text-sm font-medium text-zinc-100 hover:bg-zinc-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
           @click="copyPath(file, $event)"
         >
-          {{ copiedFile === file.key ? "Copied" : "Copy path" }}
+          {{
+            copiedFile === file.key
+              ? "Copied"
+              : file.alternate
+                ? "Copy installed path"
+                : "Copy path"
+          }}
         </button>
         <NuxtLink
-          v-else-if="file.source"
+          v-if="file.source && (!file.path || file.alternate)"
           :to="{ path: '/store', query: { gameId: file.source.gameId } }"
           class="inline-flex min-h-10 items-center px-2 text-sm font-medium text-blue-300 hover:underline"
           >View source game</NuxtLink
@@ -158,6 +167,7 @@ type LibraryInput = {
   path: string;
   name?: string;
   copyPath: string | null;
+  installedCopyPath?: string | null;
   status: { type: keyof typeof inputStatus };
 };
 const inputStatus = {
@@ -171,6 +181,7 @@ type FileRow = {
   key: string;
   name: string;
   path: string | null;
+  alternate?: boolean;
   source?: LibraryInput;
   status?: string;
 };
@@ -197,7 +208,9 @@ const rows = computed<FileRow[]>(() => [
   ...inputs.value.map((source) => ({
     key: `${source.versionId}:${source.kind}:${source.path}`,
     name: source.name || source.path || "Game folder",
-    path: source.copyPath,
+    path: source.copyPath ?? source.installedCopyPath ?? null,
+    alternate: !source.copyPath && !!source.installedCopyPath,
+    status: source.copyPath ? "Ready to use" : inputStatus[source.status.type],
     source,
   })),
 ]);
