@@ -241,7 +241,7 @@ pub async fn download_game(
     result
 }
 
-async fn companion_version(game: &str, version: &str) -> Result<database::GameVersion, String> {
+pub(crate) async fn companion_version(game: &str, version: &str) -> Result<database::GameVersion, String> {
     let url = generate_url(&["/api/v1/client/game", game, "version", version], &[])
         .map_err(|e| e.to_string())?;
     DROP_CLIENT_ASYNC

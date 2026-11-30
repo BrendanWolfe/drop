@@ -198,6 +198,8 @@ pub struct InstallerCompanionFile {
     path: Option<String>,
     asset_id: Option<String>,
     queued: bool,
+    folder_path: Option<String>,
+    shared: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -207,6 +209,7 @@ pub struct ResolvedInstallerLibraryInput {
     input: InstallerLibraryInput,
     copy_path: Option<String>,
     installed_copy_path: Option<String>,
+    folder_path: Option<String>,
     status: LibraryInputStatus,
 }
 
@@ -408,23 +411,27 @@ pub fn fetch_installer_library_inputs(
         .iter()
         .filter(|input| input.game_id != id)
         .map(|input| {
-            let (copy_path, status) = match installed_library_input(&db, input) {
-                Ok(path) => (
-                    Some(installer_picker_path(&path, &id, meta.target_platform)),
-                    LibraryInputStatus::Ready,
-                ),
+            let (path, status) = match installed_library_input(&db, input) {
+                Ok(path) => (Some(path), LibraryInputStatus::Ready),
                 Err(status) => (None, status),
             };
-            let installed_copy_path = if status == LibraryInputStatus::WrongVersion {
+            let alternate = if status == LibraryInputStatus::WrongVersion {
                 alternate_installed_library_file(&db, input)
-                    .map(|path| installer_picker_path(&path, &id, meta.target_platform))
             } else {
                 None
             };
             ResolvedInstallerLibraryInput {
                 input: input.clone(),
-                copy_path,
-                installed_copy_path,
+                copy_path: path
+                    .as_deref()
+                    .map(|path| installer_picker_path(path, &id, meta.target_platform)),
+                installed_copy_path: alternate
+                    .as_deref()
+                    .map(|path| installer_picker_path(path, &id, meta.target_platform)),
+                folder_path: path
+                    .as_deref()
+                    .or(alternate.as_deref())
+                    .and_then(native_folder),
                 status,
             }
         })
@@ -491,6 +498,8 @@ pub async fn fetch_installer_companion_files(
             path: Some(installer_picker_path(&path, &id, platform)),
             asset_id: None,
             queued: false,
+            folder_path: native_folder(&path),
+            shared: false,
         })
         .collect();
         for asset in &version.installer_assets {
@@ -499,19 +508,66 @@ pub async fn fetch_installer_companion_files(
                 None
             } else {
                 games::downloads::installer_files::ready_asset(&root, &id, asset)
-                    .map(|path| installer_picker_path(&path, &id, platform))
             };
             files.push(InstallerCompanionFile {
                 name: asset.name.clone(),
-                path,
+                path: path
+                    .as_deref()
+                    .map(|path| installer_picker_path(path, &id, platform)),
                 asset_id: Some(asset.id.clone()),
                 queued,
+                folder_path: path.as_deref().and_then(native_folder),
+                shared: asset.filesystem_key.is_some(),
             });
         }
         Ok(files)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn native_folder(path: &Path) -> Option<String> {
+    let folder = if path.is_dir() { path } else { path.parent()? };
+    Some(dunce::simplified(folder).to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn delete_installer_companion(
+    id: String,
+    asset_id: String,
+    version_id: String,
+    app: AppHandle,
+) -> Result<(), String> {
+    let result = tokio::task::spawn_blocking(move || {
+        // Keep the read lock from checking activity through removal so that a
+        // new download cannot reserve this asset while its files are removed.
+        let db = borrow_db_checked();
+        let apps = &db.applications;
+        let installer = installer_package_meta(&db, &id)?;
+        if installer.version != version_id {
+            return Err("The installer version changed. Review the companion list and try again.".into());
+        }
+        let asset = apps.game_versions[&installer.version].installer_assets.iter()
+            .find(|asset| asset.id == asset_id)
+            .ok_or("This is not a managed companion of the installed version.")?;
+        let shared = asset.filesystem_key.is_some();
+        if apps.transient_statuses.iter().any(|(meta, status)| {
+            meta.id == id || (shared && (meta.download_type == database::DownloadType::InstallerAsset
+                || (matches!(status, database::ApplicationTransientStatus::Running {})
+                    && apps.game_versions.get(&meta.version).is_some_and(|version| version.installer_assets.iter().any(|other| other.filesystem_key == asset.filesystem_key && other.target_path == asset.target_path)))))
+        }) {
+            return Err("Wait for the installer or companion downloads to finish before deleting this item.".into());
+        }
+        let asset_meta = DownloadableMetadata::new(id.clone(), asset_id, installer.target_platform, database::DownloadType::InstallerAsset);
+        let package = apps.resolve_install_path(installer)?;
+        games::downloads::installer_files::delete_asset(
+            &package, &asset_meta, asset,
+            apps.installer_locations.values().flat_map(|location| [location.root.clone(), location.launcher.clone()])
+                .chain(apps.local_games.values().flat_map(|game| std::iter::once(game.root.clone()).chain(game.launcher.clone())))
+        ).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?;
+    app_emit!(&app, "update_library", ());
+    result
 }
 
 fn installer_picker_path(path: &Path, _id: &str, _platform: Platform) -> String {

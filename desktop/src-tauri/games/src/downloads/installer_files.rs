@@ -22,6 +22,18 @@ fn asset_storage(
     meta: &DownloadableMetadata,
     asset: &InstallerAsset,
 ) -> io::Result<(PathBuf, DownloadableMetadata)> {
+    let base = package
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing install directory"))?;
+    asset_location(base, Some(package), meta, asset)
+}
+
+fn asset_location(
+    base: &Path,
+    package: Option<&Path>,
+    meta: &DownloadableMetadata,
+    asset: &InstallerAsset,
+) -> io::Result<(PathBuf, DownloadableMetadata)> {
     if let Some(key) = &asset.filesystem_key {
         if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(io::Error::other("Invalid filesystem companion key"));
@@ -30,9 +42,6 @@ fn asset_storage(
             "{:x}",
             Sha256::digest(format!("{key}/{}", asset.target_path))
         );
-        let base = package
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing install directory"))?;
         Ok((
             base.join(INSTALLER_ASSET_DIR).join(&unit),
             DownloadableMetadata::new(
@@ -43,7 +52,10 @@ fn asset_storage(
             ),
         ))
     } else {
-        Ok((asset_root(package, &meta.version)?, meta.clone()))
+        Ok((
+            asset_root(package.unwrap_or(base), &meta.version)?,
+            meta.clone(),
+        ))
     }
 }
 
@@ -114,6 +126,32 @@ pub fn ready_asset(package: &Path, game: &str, asset: &InstallerAsset) -> Option
     ready_asset_payload(&root, &meta.id, &meta.version, &asset.target_path)
 }
 
+/// Inspect the destination without creating a package or reserving a download.
+pub fn preview_asset(
+    base: &Path,
+    package: Option<&Path>,
+    meta: &DownloadableMetadata,
+    asset: &InstallerAsset,
+) -> io::Result<(PathBuf, bool, Option<DropData>)> {
+    if package.is_none() && asset.filesystem_key.is_none() {
+        return Ok((base.to_path_buf(), false, None));
+    }
+    let (root, owner) = asset_location(base, package, meta, asset)?;
+    let data = validate_root(root.parent().unwrap())
+        .and_then(|_| validate_root(&root))
+        .and_then(|_| DropData::read(&root))
+        .ok()
+        .filter(|data| {
+            data.game_id == owner.id
+                && data.game_version == owner.version
+                && data.target_platform == owner.target_platform
+        });
+    let ready = data
+        .as_ref()
+        .is_some_and(|data| ready_payload(data, &root, &asset.target_path).is_some());
+    Ok((root, ready, data))
+}
+
 pub(super) fn ready_asset_payload(
     root: &Path,
     owner: &str,
@@ -126,7 +164,11 @@ pub(super) fn ready_asset_payload(
     if data.game_id != owner || data.game_version != version {
         return None;
     }
-    let files = data.installer_asset_files?;
+    ready_payload(&data, root, target_path)
+}
+
+fn ready_payload(data: &DropData, root: &Path, target_path: &str) -> Option<PathBuf> {
+    let files = data.installer_asset_files.as_ref()?;
     if files.is_empty()
         || !files.iter().all(|(name, length)| {
             super::integrity::payload_path(root, name)
@@ -140,7 +182,62 @@ pub(super) fn ready_asset_payload(
     target.canonicalize().ok()
 }
 
-fn remove_assets(package: &Path, game: &str) -> io::Result<()> {
+pub fn delete_asset(
+    package: &Path,
+    meta: &DownloadableMetadata,
+    asset: &InstallerAsset,
+    protected: impl IntoIterator<Item = PathBuf>,
+) -> io::Result<()> {
+    validate_root(package)?;
+    let (root, owner) = asset_storage(package, meta, asset)?;
+    validate_root(root.parent().unwrap())?;
+    validate_root(&root)?;
+    let root = root.canonicalize()?;
+    if protected.into_iter().any(|path| overlaps(&root, &path)) {
+        return Err(io::Error::other(
+            "This companion overlaps a registered game location and cannot be deleted.",
+        ));
+    }
+    let data = DropData::read(&root)?;
+    if data.game_id != owner.id
+        || data.game_version != owner.version
+        || data.target_platform != owner.target_platform
+    {
+        return Err(io::Error::other(
+            "Companion folder belongs to a different download",
+        ));
+    }
+    let files = data
+        .installer_asset_files
+        .ok_or_else(|| io::Error::other("No completed companion download to delete"))?;
+    // Validate all paths before modifying any, and never remove files the user added.
+    let paths = files
+        .keys()
+        .map(|name| super::integrity::payload_path(&root, name))
+        .collect::<io::Result<Vec<_>>>()?;
+    for path in paths {
+        match fs::remove_file(&path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        for directory in path.ancestors().skip(1).take_while(|path| *path != root) {
+            let _ = fs::remove_dir(directory); // Only empty managed subfolders.
+        }
+    }
+    // Keep the completed inventory: the worker sees the missing payload and
+    // resets its completed chunks before redownloading it.
+    Ok(())
+}
+
+fn overlaps(root: &Path, protected: &Path) -> bool {
+    let canonical = protected.canonicalize();
+    let protected = dunce::simplified(canonical.as_deref().unwrap_or(protected));
+    let root = dunce::simplified(root);
+    protected.starts_with(root) || root.starts_with(protected)
+}
+
+fn remove_assets(package: &Path, game: &str, installed_game: Option<&Path>) -> io::Result<()> {
     let dir = package.join(INSTALLER_ASSET_DIR);
     if validate_root(&dir).is_err() {
         return Ok(());
@@ -153,6 +250,12 @@ fn remove_assets(package: &Path, game: &str) -> io::Result<()> {
         };
         if asset_root(package, name).is_ok()
             && entry.file_type()?.is_dir()
+            && !installed_game.is_some_and(|game| {
+                overlaps(
+                    &entry.path().canonicalize().unwrap_or_else(|_| entry.path()),
+                    game,
+                )
+            })
             && DropData::read(&entry.path())
                 .is_ok_and(|data| data.game_id == game && data.game_version == name)
         {
@@ -279,7 +382,7 @@ pub fn remove(root: &Path, id: &str, installed_game: Option<&Path>) -> io::Resul
     validate_names(files.iter())?;
     let archive = super::server_archive::read_inventory(root, id)?;
     validate_names(archive.iter())?;
-    remove_assets(root, id)?;
+    remove_assets(root, id, installed_game)?;
     for name in files.iter().chain(&archive) {
         let payload = super::integrity::payload_path(root, name)?;
         if installed_game.is_some_and(|game| payload.starts_with(game)) {
@@ -539,6 +642,10 @@ mod tests {
         data.installer_asset_files = Some([("Game/eboot.bin".into(), 4)].into());
         data.write();
         let first_path = ready_asset(&first, "first", &asset).unwrap();
+        let (planned, reused_before_install, _) =
+            preview_asset(temp.path(), None, &metadata, &asset).unwrap();
+        assert_eq!(planned, root);
+        assert!(reused_before_install);
         let second_asset = InstallerAsset {
             id: "asset2".into(),
             ..asset
@@ -549,6 +656,54 @@ mod tests {
         );
         remove(&first, "first", None).unwrap();
         assert!(first_path.is_dir());
+    }
+
+    #[test]
+    fn deleting_one_companion_preserves_other_files_and_allows_a_fresh_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("installer");
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join("setup.exe"), b"setup").unwrap();
+        let asset = InstallerAsset {
+            id: "managed".into(),
+            name: "Game".into(),
+            target_path: "Game".into(),
+            filesystem_key: Some("a".repeat(64)),
+        };
+        let meta = DownloadableMetadata::new(
+            "installer".into(),
+            asset.id.clone(),
+            database::platform::Platform::HOST,
+            database::DownloadType::InstallerAsset,
+        );
+        let (root, _) = prepare_asset_root(&package, &meta, &asset).unwrap();
+        fs::create_dir_all(root.join("Game/sub")).unwrap();
+        fs::write(root.join("Game/boot.bin"), b"boot").unwrap();
+        fs::write(root.join("Game/sub/data.bin"), b"data").unwrap();
+        fs::write(root.join("Game/save.txt"), b"save").unwrap();
+        let mut data = DropData::read(&root).unwrap();
+        data.installer_asset_files =
+            Some([("Game/boot.bin".into(), 4), ("Game/sub/data.bin".into(), 4)].into());
+        data.set_context("complete".into(), true);
+        data.write();
+
+        assert!(delete_asset(&package, &meta, &asset, [root.join("Game")]).is_err());
+        assert!(ready_asset(&package, &meta.id, &asset).is_some());
+        delete_asset(&package, &meta, &asset, []).unwrap();
+        assert!(ready_asset(&package, &meta.id, &asset).is_none());
+        assert!(!root.join("Game/boot.bin").exists());
+        assert!(!root.join("Game/sub").exists());
+        assert!(root.join("Game/save.txt").is_file());
+        assert!(package.join("setup.exe").is_file());
+        let retry = super::super::download_agent::GameDownloadAgent::new_installer_asset(
+            meta,
+            &package,
+            &asset,
+            tokio::sync::mpsc::channel(4).0,
+            std::sync::Arc::new(download_manager::depot_manager::DepotManager::new()),
+        )
+        .unwrap();
+        assert!(retry.dropdata.get_contexts().is_empty());
     }
 
     #[test]

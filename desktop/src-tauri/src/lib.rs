@@ -70,6 +70,7 @@ mod process;
 mod remote;
 mod logging;
 mod local_games;
+mod installer_preview;
 mod steam;
 mod download_reporting;
 mod activity_reporting;
@@ -280,6 +281,8 @@ pub fn run() {
             find_local_launchers,
             fetch_installer_location,
             fetch_installer_companion_files,
+            delete_installer_companion,
+            installer_preview::preview_installer_download,
             fetch_installer_library_inputs,
             retry_installer_companions,
             find_installer_launchers,

@@ -119,6 +119,16 @@ download directories before connecting it.
 - Run setup, then **Locate game → Play** through shadPS4. Remove the installer
   download and check that the located game still exists. Check **Run installer
   again**, an existing loose-file bundle, and an ordinary game download separately.
+- In the install dialog, confirm that companion sizes describe the selected
+  files, not the full source game. Switch between install locations with and
+  without enough free space. If the installer, companion, and emulator go to
+  separate volumes, check that each volume is evaluated separately. A ready
+  companion should not require extra space.
+- In the download queue, confirm that the companion appears by name, not by its
+  internal ID. Use the **⋯** menu to copy or open its folder. Delete one managed
+  companion and redownload it with **Download missing files**; confirm the
+  installer, located game, and other companions are untouched. Reused library
+  files can be opened or copied but must be managed from their source game.
 
 ## Administrator downloads page
 

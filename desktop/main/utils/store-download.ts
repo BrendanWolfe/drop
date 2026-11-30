@@ -3,6 +3,8 @@ export function canStartStoreDownload(
   versions:
     | readonly {
         protonSetupRequired?: boolean;
+        installerPackage?: boolean;
+        locateAfterSetup?: boolean;
         requiredContent?: readonly unknown[];
       }[]
     | undefined,
@@ -12,6 +14,8 @@ export function canStartStoreDownload(
   return (
     status?.type === "Remote" &&
     !!versions?.length &&
+    !versions[0]?.installerPackage &&
+    !versions[0]?.locateAfterSetup &&
     !versions[0]?.protonSetupRequired &&
     !versions[0]?.requiredContent?.length &&
     (installDirs?.length === 1 ||

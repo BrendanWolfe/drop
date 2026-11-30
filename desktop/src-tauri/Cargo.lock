@@ -1461,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "drop-app"
-version = "0.4.20"
+version = "0.4.21"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2062,6 +2062,7 @@ dependencies = [
  "database",
  "download_manager",
  "droplet_types",
+ "dunce",
  "futures-util",
  "hex 0.4.3",
  "libarchive-drop",

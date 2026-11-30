@@ -61,7 +61,7 @@
         Try again
       </button>
     </p>
-    <ul v-if="rows.length" class="max-h-64 space-y-2 overflow-y-auto">
+    <ul v-if="rows.length" class="space-y-2">
       <li
         v-for="file in rows"
         :key="file.key"
@@ -114,6 +114,55 @@
                 : "Copy path"
           }}
         </button>
+        <Menu v-if="file.folderPath" as="div" class="relative shrink-0">
+          <MenuButton
+            type="button"
+            :aria-label="`More actions for ${file.name}`"
+            title="More actions"
+            class="flex size-10 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 motion-safe:transition-transform active:scale-[0.96]"
+          >
+            <EllipsisHorizontalIcon class="size-5" aria-hidden="true" />
+          </MenuButton>
+          <MenuItems
+            class="absolute right-0 top-full z-10 mt-1 w-52 rounded-lg bg-zinc-800 p-1 text-sm text-zinc-100 shadow-lg ring-1 ring-white/10 focus:outline-none"
+          >
+            <MenuItem as="template" v-slot="{ active }">
+              <button
+                type="button"
+                class="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left"
+                :class="active ? 'bg-zinc-700' : ''"
+                @click="copyFolder(file)"
+              >
+                <ClipboardDocumentIcon class="size-4" aria-hidden="true" /> Copy
+                folder location
+              </button>
+            </MenuItem>
+            <MenuItem as="template" v-slot="{ active }">
+              <button
+                type="button"
+                class="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left"
+                :class="active ? 'bg-zinc-700' : ''"
+                @click="openFolder(file)"
+              >
+                <FolderOpenIcon class="size-4" aria-hidden="true" /> Open folder
+              </button>
+            </MenuItem>
+            <MenuItem
+              v-if="file.asset_id && versionId && !running"
+              as="template"
+              v-slot="{ active }"
+            >
+              <button
+                type="button"
+                class="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-red-300"
+                :class="active ? 'bg-red-500/15' : ''"
+                @click="confirmDelete(file)"
+              >
+                <TrashIcon class="size-4" aria-hidden="true" /> Delete download
+              </button>
+            </MenuItem>
+          </MenuItems>
+        </Menu>
         <NuxtLink
           v-if="file.source && (!file.path || file.alternate)"
           :to="{ path: '/store', query: { gameId: file.source.gameId } }"
@@ -138,17 +187,70 @@
     >
       {{ downloadError }}
     </p>
-    <p role="status" class="sr-only">
-      {{
-        copiedFile
-          ? `Copied path for ${rows.find((file) => file.key === copiedFile)?.name ?? ""}`
-          : ""
-      }}
+    <p v-if="folderNotice" role="status" class="text-xs text-emerald-300">
+      {{ folderNotice }}
     </p>
+    <p v-if="actionError" role="alert" class="text-sm text-red-300">
+      {{ actionError }}
+    </p>
+    <p role="status" class="sr-only">{{ copiedFile ? "Path copied" : "" }}</p>
   </section>
+  <ModalTemplate
+    :model-value="!!deleting"
+    @update:model-value="if (!$event && !deletingBusy) deleting = undefined;"
+  >
+    <template #default>
+      <DialogTitle class="break-words text-base font-semibold text-zinc-100"
+        >Delete “{{ deleting?.name }}”?</DialogTitle
+      >
+      <p class="text-sm text-zinc-400">
+        This removes the downloaded companion files from this computer. It does
+        not remove the installer or the installed game. You can download the
+        files again later.
+      </p>
+      <p v-if="deleting?.shared" class="text-sm text-amber-200">
+        Other installers that use this download will also lose access to it.
+      </p>
+      <p v-if="deleteError" role="alert" class="text-sm text-red-300">
+        {{ deleteError }}
+      </p>
+    </template>
+    <template #buttons>
+      <button
+        :disabled="deletingBusy"
+        :aria-busy="deletingBusy"
+        type="button"
+        class="inline-flex min-h-10 items-center rounded-md bg-red-700 px-3 text-sm font-semibold text-white hover:bg-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-300 disabled:opacity-50"
+        @click="deleteFile"
+      >
+        {{ deletingBusy ? "Deleting…" : "Delete download" }}
+      </button>
+      <button
+        type="button"
+        :disabled="deletingBusy"
+        class="min-h-10 rounded-md px-3 text-sm font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50"
+        @click="deleting = undefined"
+      >
+        Cancel
+      </button>
+    </template>
+  </ModalTemplate>
 </template>
 
 <script setup lang="ts">
+import {
+  DialogTitle,
+  Menu,
+  MenuButton,
+  MenuItem,
+  MenuItems,
+} from "@headlessui/vue";
+import {
+  ClipboardDocumentIcon,
+  EllipsisHorizontalIcon,
+  FolderOpenIcon,
+  TrashIcon,
+} from "@heroicons/vue/20/solid";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -157,6 +259,8 @@ type CompanionFile = {
   path: string | null;
   asset_id: string | null;
   queued: boolean;
+  folder_path: string | null;
+  shared: boolean;
 };
 type LibraryInput = {
   gameId: string;
@@ -168,6 +272,7 @@ type LibraryInput = {
   name?: string;
   copyPath: string | null;
   installedCopyPath?: string | null;
+  folderPath: string | null;
   status: { type: keyof typeof inputStatus };
 };
 const inputStatus = {
@@ -181,11 +286,18 @@ type FileRow = {
   key: string;
   name: string;
   path: string | null;
+  folderPath?: string | null;
+  asset_id?: string | null;
+  shared?: boolean;
   alternate?: boolean;
   source?: LibraryInput;
   status?: string;
 };
-const props = defineProps<{ gameId: string; running: boolean }>();
+const props = defineProps<{
+  gameId: string;
+  versionId?: string;
+  running: boolean;
+}>();
 const files = ref<CompanionFile[]>([]);
 const supportFiles = computed(() =>
   files.value.filter((file) => !file.asset_id),
@@ -196,6 +308,7 @@ const rows = computed<FileRow[]>(() => [
     .filter((file) => file.asset_id)
     .map((file) => ({
       ...file,
+      folderPath: file.folder_path,
       key: file.asset_id ?? `bundled:${file.name}`,
       status: file.asset_id
         ? file.path
@@ -209,6 +322,7 @@ const rows = computed<FileRow[]>(() => [
     key: `${source.versionId}:${source.kind}:${source.path}`,
     name: source.name || source.path || "Game folder",
     path: source.copyPath ?? source.installedCopyPath ?? null,
+    folderPath: source.folderPath,
     alternate: !source.copyPath && !!source.installedCopyPath,
     status: source.copyPath ? "Ready to use" : inputStatus[source.status.type],
     source,
@@ -218,6 +332,16 @@ const copiedFile = ref("");
 const loadError = ref("");
 const inputError = ref(false);
 const copyError = ref("");
+const folderNotice = ref("");
+const actionError = ref("");
+const deleting = ref<{
+  name: string;
+  assetId: string;
+  versionId: string;
+  shared?: boolean;
+}>();
+const deletingBusy = ref(false);
+const deleteError = ref("");
 const downloadError = ref("");
 const retrying = ref(false);
 const canRetry = computed(
@@ -270,6 +394,7 @@ async function retry() {
 }
 
 watch(() => props.running, refresh);
+watch(() => props.versionId, refresh);
 onMounted(() => {
   void refresh();
   window.addEventListener("focus", refresh);
@@ -301,6 +426,7 @@ async function copyPath(file: FileRow, event: MouseEvent) {
   const button = event.currentTarget as HTMLButtonElement;
   const input = button.closest("li")?.querySelector("input");
   copyError.value = "";
+  folderNotice.value = "";
   copiedFile.value = "";
   try {
     if (!navigator.clipboard) throw new Error("Clipboard API unavailable");
@@ -320,5 +446,76 @@ async function copyPath(file: FileRow, event: MouseEvent) {
     }
   }
   copiedFile.value = file.key;
+}
+
+async function copyFolder(file: FileRow) {
+  if (!file.folderPath) return;
+  actionError.value = "";
+  folderNotice.value = "";
+  try {
+    if (!navigator.clipboard) throw new Error("Clipboard API unavailable");
+    await navigator.clipboard.writeText(file.folderPath);
+  } catch {
+    const field = document.createElement("textarea");
+    const previous = document.activeElement as HTMLElement | null;
+    field.value = file.folderPath;
+    field.readOnly = true;
+    field.className = "sr-only";
+    document.body.append(field);
+    field.select();
+    try {
+      if (!document.execCommand("copy")) throw new Error("Copy failed");
+    } catch {
+      actionError.value =
+        "Could not copy the folder location. Open the folder to copy its location from your file manager.";
+      return;
+    } finally {
+      field.remove();
+      previous?.focus();
+    }
+  }
+  folderNotice.value = `Copied folder location for ${file.name}.`;
+}
+
+async function openFolder(file: FileRow) {
+  if (!file.folderPath) return;
+  actionError.value = "";
+  try {
+    await invoke("open_fs", { path: file.folderPath });
+  } catch (cause) {
+    actionError.value = `Could not open the folder for ${file.name}: ${cause}`;
+  }
+}
+
+function confirmDelete(file: FileRow) {
+  if (!props.versionId || !file.asset_id) return;
+  deleteError.value = "";
+  deleting.value = {
+    name: file.name,
+    assetId: file.asset_id,
+    versionId: props.versionId,
+    shared: file.shared,
+  };
+}
+
+async function deleteFile() {
+  if (!deleting.value || deletingBusy.value) return;
+  const { assetId, versionId } = deleting.value;
+  deletingBusy.value = true;
+  deleteError.value = "";
+  try {
+    await invoke("delete_installer_companion", {
+      id: props.gameId,
+      assetId,
+      versionId,
+    });
+    deleting.value = undefined;
+    folderNotice.value = "";
+  } catch (cause) {
+    deleteError.value = String(cause);
+  } finally {
+    deletingBusy.value = false;
+    void refresh();
+  }
 }
 </script>

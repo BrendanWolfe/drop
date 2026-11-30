@@ -24,12 +24,15 @@
         class="break-words font-display text-lg font-semibold text-zinc-100 hover:text-white"
         >{{ title }}</NuxtLink
       >
-      <p class="mt-1 text-xs text-zinc-400">
+      <p
+        v-if="item.meta.downloadType === 'InstallerAsset'"
+        class="mt-1 text-xs text-zinc-400"
+      >
+        Installer companion
+      </p>
+      <p v-else class="mt-1 text-xs text-zinc-400">
         {{ item.meta.version }} · {{ item.meta.targetPlatform
-        }}<span v-if="item.meta.downloadType === 'Emulator'"> · Emulator</span
-        ><span v-else-if="item.meta.downloadType === 'InstallerAsset'">
-          · Installer companion</span
-        >
+        }}<span v-if="item.meta.downloadType === 'Emulator'"> · Emulator</span>
       </p>
       <p v-if="metadataError" class="mt-1 text-xs text-amber-200">
         Details unavailable. Your download remains queued.

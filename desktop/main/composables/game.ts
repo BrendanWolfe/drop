@@ -74,6 +74,8 @@ export type VersionOption = {
   versionPath: string;
   platform: string;
   installedPlatform?: string | null;
+  installerPackage?: boolean;
+  locateAfterSetup?: boolean;
   runtime: "native" | "proton";
   protonSetupRequired: boolean;
   size: {

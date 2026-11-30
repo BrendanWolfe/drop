@@ -151,3 +151,15 @@ test("existing installations and active downloads are not queued again", () => {
   }
   assert.equal(canStartStoreDownload(undefined, [{}], ["/games"]), false);
 });
+
+test("Store quick downloads do not bypass the installer companion and disk preview", () => {
+  for (const build of [
+    { locateAfterSetup: true },
+    { installerPackage: true },
+  ]) {
+    assert.equal(
+      canStartStoreDownload({ type: "Remote" }, [build], ["/games"]),
+      false,
+    );
+  }
+});

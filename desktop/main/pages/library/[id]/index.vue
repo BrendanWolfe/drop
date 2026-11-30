@@ -144,6 +144,9 @@
                 status.install_type.type !== InstalledType.PartiallyInstalled))
           "
           :game-id="id"
+          :version-id="
+            status.type === 'Installed' ? status.version_id : undefined
+          "
           :running="status.type === 'Running'"
         />
         <p
@@ -314,7 +317,11 @@
             Install {{ game.mName }}?
           </h3>
           <div class="mt-2">
-            <p class="text-sm text-zinc-400">
+            <p v-if="isInstallerOption" class="text-sm text-zinc-400">
+              Review the files and disk space before adding this installer to
+              the queue.
+            </p>
+            <p v-else class="text-sm text-zinc-400">
               Drop will add {{ game.mName }} to the queue to be downloaded.
               While downloading, Drop may use up a large amount of resources,
               particularly network bandwidth and CPU utilisation.
@@ -323,7 +330,7 @@
         </div>
       </div>
 
-      <div class="space-y-6">
+      <div :class="isInstallerOption ? 'space-y-4' : 'space-y-6'">
         <div v-if="buildOptions.length">
           <label
             for="install-build"
@@ -573,6 +580,12 @@
             :default-index="installLocations?.emulator.defaultIndex"
           />
         </div>
+        <InstallerDownloadPreview
+          v-if="installerPreviewArgs"
+          :preview="installerPreview"
+          :error="installerPreviewError"
+          @retry="refreshInstallerPreview"
+        />
         <div
           v-if="
             currentVersionOption?.requiredContent &&
@@ -662,7 +675,12 @@
     <template #buttons>
       <LoadingButton
         @click="() => install()"
-        :disabled="!(versionOptions && versionOptions.length > 0)"
+        :disabled="
+          installLoading ||
+          !currentVersionOption ||
+          !installDirs?.[installDir] ||
+          (isInstallerOption && !hasInstallerDiskSpace(installerPreview))
+        "
         :loading="installLoading"
         type="submit"
         class="ml-2 w-full sm:w-fit"
@@ -854,6 +872,10 @@ import {
 import { renderGameDescription } from "~/utils/game-description";
 import { canStartStoreDownload } from "~/utils/store-download";
 import {
+  hasInstallerDiskSpace,
+  type InstallerDownloadPreview,
+} from "~/utils/installer-download-preview";
+import {
   gameInstallPlan,
   emulatorRequirementsChanged,
 } from "~/utils/emulator-install";
@@ -1042,21 +1064,28 @@ onMounted(async () => {
 });
 
 async function install() {
+  if (installLoading.value) return;
   try {
-    if (installLoading.value) return;
     if (!versionOptions.value?.length)
       throw new Error("No compatible versions are available");
     if (!installDirs.value?.[installDir.value])
       throw new Error("Select an install folder");
     installLoading.value = true;
+    installError.value = undefined;
     const selectedOption =
       versionOptions.value[Math.max(installVersionIndex.value, 0)];
     if (!selectedOption) throw new Error("Select a version to install");
+    const selectedPreview = installerPreviewArgs.value;
     // Recheck local readiness and current server pins before skipping dependencies.
     const refreshed = await invoke<VersionOption[]>(
       "fetch_game_version_options",
       { gameId: game.id },
     );
+    if (
+      !installFlowOpen.value ||
+      selectedPreview !== installerPreviewArgs.value
+    )
+      return;
     const versionOption = refreshed.find(
       (option) =>
         option.versionId === selectedOption.versionId &&
@@ -1090,6 +1119,25 @@ async function install() {
       );
     const isLatest = installVersionIndex.value == -1;
 
+    if (versionOption.locateAfterSetup || versionOption.installerPackage) {
+      const args = installerPreviewArgs.value;
+      if (
+        !args ||
+        args.versionId !== versionOption.versionId ||
+        args.targetPlatform !== versionOption.platform
+      )
+        throw new Error(
+          "Select the installer and its download location again.",
+        );
+      const preview = await refreshInstallerPreview();
+      if (
+        !installFlowOpen.value ||
+        installerPreviewArgs.value !== args ||
+        !hasInstallerDiskSpace(preview)
+      )
+        return;
+    }
+
     const plan = gameInstallPlan(
       { gameId: game.id, versionId: versionOption.versionId },
       versionOption.requiredContent,
@@ -1122,9 +1170,9 @@ async function install() {
     installFlowOpen.value = false;
   } catch (error) {
     installError.value = (error as string).toString();
+  } finally {
+    installLoading.value = false;
   }
-
-  installLoading.value = false;
 }
 
 const currentVersionOption = computed(
@@ -1136,6 +1184,73 @@ const emulatorsToDownload = computed(
       (dependency) => !dependency.installedPath,
     ) ?? [],
 );
+
+const isInstallerOption = computed(
+  () =>
+    !!(
+      currentVersionOption.value?.locateAfterSetup ||
+      currentVersionOption.value?.installerPackage
+    ),
+);
+const installerPreviewArgs = computed(() => {
+  const option = currentVersionOption.value;
+  const path = installDirs.value?.[installDir.value];
+  if (!installFlowOpen.value || !option || !isInstallerOption.value || !path)
+    return;
+  return {
+    gameId: game.id,
+    versionId: option.versionId,
+    targetPlatform: option.platform,
+    installPath: path,
+    emulatorPath: emulatorsToDownload.value.length
+      ? installLocations.value?.emulator.directories[emulatorInstallDir.value]
+      : undefined,
+  };
+});
+const previewResult = shallowRef<{
+  args: NonNullable<typeof installerPreviewArgs.value>;
+  preview?: InstallerDownloadPreview;
+  error?: string;
+}>();
+const currentPreview = computed(() =>
+  previewResult.value?.args === installerPreviewArgs.value
+    ? previewResult.value
+    : undefined,
+);
+const installerPreview = computed(() => currentPreview.value?.preview);
+const installerPreviewError = computed(() => currentPreview.value?.error);
+let previewRequest = 0;
+async function refreshInstallerPreview() {
+  const id = ++previewRequest;
+  const args = installerPreviewArgs.value;
+  previewResult.value = undefined;
+  if (!args) return;
+  try {
+    const preview = await invoke<InstallerDownloadPreview>(
+      "preview_installer_download",
+      args,
+    );
+    if (id === previewRequest && args === installerPreviewArgs.value) {
+      previewResult.value = { args, preview };
+      return preview;
+    }
+  } catch (cause) {
+    if (id === previewRequest && args === installerPreviewArgs.value)
+      previewResult.value = { args, error: String(cause) };
+  }
+}
+watch(installerPreviewArgs, () => {
+  if (!installLoading.value) void refreshInstallerPreview();
+});
+watch(installLoading, (loading) => {
+  if (
+    !loading &&
+    installerPreviewArgs.value &&
+    !installerPreview.value &&
+    !installerPreviewError.value
+  )
+    void refreshInstallerPreview();
+});
 
 function formatVersionOptionText(index: number) {
   if (!versionOptions.value) return undefined;

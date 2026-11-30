@@ -1,25 +1,44 @@
-use std::{io, path::PathBuf, sync::Arc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use download_manager::error::ApplicationDownloadError;
-use sysinfo::{Disk, DiskRefreshKind, Disks};
+use sysinfo::{DiskRefreshKind, Disks};
 
 pub fn get_disk_available(mount_point: PathBuf) -> Result<u64, ApplicationDownloadError> {
-    let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage());
+    disk_space(&mounted_disks(), &mount_point).map(|(_, available)| available)
+}
 
-    let mut disk_iter = disks.into_iter().collect::<Vec<&Disk>>();
-    disk_iter.sort_by(|a, b| {
-        b.mount_point()
-            .to_string_lossy()
-            .len()
-            .cmp(&a.mount_point().to_string_lossy().len())
-    });
+pub fn mounted_disks() -> Disks {
+    Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage())
+}
 
-    for disk in disk_iter {
-        if mount_point.starts_with(disk.mount_point()) {
-            return Ok(disk.available_space());
+pub fn disk_space(
+    disks: &Disks,
+    destination: &Path,
+) -> Result<(PathBuf, u64), ApplicationDownloadError> {
+    // The planned install subfolder may not exist yet.
+    let mut path = destination;
+    let resolved = loop {
+        match dunce::canonicalize(path) {
+            Ok(path) => break path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && path.parent().is_some() => {
+                path = path.parent().unwrap();
+            }
+            Err(error) => return Err(error.into()),
         }
-    }
-    Err(ApplicationDownloadError::IoError(Arc::new(
-        io::Error::other("could not find disk of path"),
-    )))
+    };
+    disks
+        .iter()
+        .filter(|disk| resolved.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())
+        .map(|disk| (disk.mount_point().to_path_buf(), disk.available_space()))
+        .ok_or_else(|| {
+            ApplicationDownloadError::IoError(Arc::new(io::Error::other(format!(
+                "Could not check free space at {}",
+                destination.display()
+            ))))
+        })
 }

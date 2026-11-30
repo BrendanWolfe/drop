@@ -58,6 +58,83 @@ pub struct DownloadInformation {
     installer_flow: bool,
 }
 
+impl DownloadInformation {
+    pub fn install_size(&self) -> u64 {
+        self.install_size
+    }
+
+    pub fn required_space(
+        &self,
+        root: &Path,
+        version: &str,
+        asset_checkpoint: Option<&DropData>,
+    ) -> Result<u64, ApplicationDownloadError> {
+        if server_archive::validate(&self.manifests, version)?.is_some() {
+            return server_archive::required_space(root, version, &self.manifests[version]);
+        }
+        let cached = asset_checkpoint
+            .filter(|data| data.installer_asset_files.is_none())
+            .map(|data| {
+                let completed = data.get_contexts();
+                self.manifests
+                    .values()
+                    .flat_map(|manifest| &manifest.chunks)
+                    .filter(|(id, _)| completed.get(*id) == Some(&true))
+                    .flat_map(|(_, chunk)| &chunk.files)
+                    .map(|file| file.length as u64)
+                    .sum()
+            })
+            .unwrap_or(0);
+        Ok(self.install_size.saturating_sub(cached))
+    }
+
+    /// Return the exact file lengths of a pinned selection, including when
+    /// several selections overlap. Use the same matching rules as the worker.
+    pub fn selected_lengths(
+        &self,
+        version: &str,
+        inputs: &[database::models::data::InstallerLibraryInput],
+    ) -> Result<HashMap<String, u64>, ApplicationDownloadError> {
+        let selected = self.selected_files(version, inputs)?;
+        Ok(super::integrity::expected_lengths(
+            &selected,
+            &self.manifests,
+        )?)
+    }
+
+    fn selected_files(
+        &self,
+        version: &str,
+        inputs: &[database::models::data::InstallerLibraryInput],
+    ) -> Result<HashMap<String, String>, ApplicationDownloadError> {
+        if self.installer_package
+            || self.installer_flow
+            || server_archive::validate(&self.manifests, version)?.is_some()
+        {
+            return Err(server_archive::fail(
+                "This server cannot download individual files from this version",
+            ));
+        }
+        let mut selected = HashMap::new();
+        for input in inputs {
+            let mut found = false;
+            for (name, version) in &self.file_list {
+                if super::companion::matches(input, name) {
+                    selected.insert(name.clone(), version.clone());
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(server_archive::fail(format!(
+                    "Companion path is not in the pinned version: {}",
+                    input.path
+                )));
+            }
+        }
+        Ok(selected)
+    }
+}
+
 pub struct GameDownloadAgent {
     pub metadata: DownloadableMetadata,
     pub configuration: UserConfiguration,
@@ -440,27 +517,11 @@ impl GameDownloadAgent {
         let required_space = if self.verification {
             0
         } else {
-            let archive = server_archive::validate(&info.manifests, &self.metadata.version)?;
-            if self.is_installer_asset() {
-                let completed = self.dropdata.get_contexts();
-                let cached_bytes: u64 = info
-                    .manifests
-                    .values()
-                    .flat_map(|manifest| &manifest.chunks)
-                    .filter(|(id, _)| completed.get(*id) == Some(&true))
-                    .flat_map(|(_, chunk)| &chunk.files)
-                    .map(|file| file.length as u64)
-                    .sum();
-                info.install_size.saturating_sub(cached_bytes)
-            } else if archive.is_some() {
-                server_archive::required_space(
-                    &self.dropdata.base_path,
-                    &self.metadata.version,
-                    &info.manifests[&self.metadata.version],
-                )?
-            } else {
-                info.install_size
-            }
+            info.required_space(
+                &self.dropdata.base_path,
+                &self.metadata.version,
+                self.is_installer_asset().then_some(&self.dropdata),
+            )?
         };
 
         let available_space = get_disk_available(self.dropdata.base_path.clone())? as u64;
@@ -503,36 +564,8 @@ impl GameDownloadAgent {
         data: &DropData,
         request: &CompanionRequest,
     ) -> Result<CompanionPlan, ApplicationDownloadError> {
-        if info.installer_package
-            || info.installer_flow
-            || server_archive::validate(&info.manifests, &data.game_version)?.is_some()
-        {
-            return Err(server_archive::fail(
-                "This server cannot download individual files from this version",
-            ));
-        }
+        let selected = info.selected_files(&data.game_version, &request.inputs)?;
         let full_file_list = &info.file_list;
-        for input in &request.inputs {
-            if !full_file_list
-                .keys()
-                .any(|name| super::companion::matches(input, name))
-            {
-                return Err(server_archive::fail(format!(
-                    "Companion path is not in the pinned version: {}",
-                    input.path
-                )));
-            }
-        }
-        let selected = full_file_list
-            .iter()
-            .filter(|(name, _)| {
-                request
-                    .inputs
-                    .iter()
-                    .any(|input| super::companion::matches(input, name))
-            })
-            .map(|(name, version)| (name.clone(), version.clone()))
-            .collect::<HashMap<_, _>>();
         let files = super::integrity::expected_lengths(&selected, &info.manifests)?;
         let needed = selected
             .iter()
@@ -695,33 +728,43 @@ impl GameDownloadAgent {
     }
 
     async fn fetch_manifest(&self) -> Result<DownloadInformation, ApplicationDownloadError> {
+        DownloadInformation::fetch(
+            &self.metadata.id,
+            &self.metadata.version,
+            self.dropdata.companion_only,
+            self.dropdata.previously_installed_version.as_deref(),
+        )
+        .await
+    }
+}
+
+impl DownloadInformation {
+    pub async fn fetch(
+        id: &str,
+        version: &str,
+        companion_only: bool,
+        previous: Option<&str>,
+    ) -> Result<Self, ApplicationDownloadError> {
         let client = DROP_CLIENT_ASYNC.clone();
         let url = generate_url(
             &["/api/v1/client/game/manifest"],
             &[
-                ("id", &self.metadata.id),
-                ("version", &self.metadata.version),
+                ("id", id),
+                ("version", version),
                 ("archive", "true"),
                 ("installer", "true"),
                 ("installerAssets", "true"),
                 ("installerFlow", "true"),
                 (
                     "companionFiles",
-                    if self.dropdata.companion_only {
-                        "true"
-                    } else {
-                        "false"
-                    },
+                    if companion_only { "true" } else { "false" },
                 ),
                 (
                     "previous",
-                    if self.dropdata.companion_only {
+                    if companion_only {
                         ""
                     } else {
-                        self.dropdata
-                            .previously_installed_version
-                            .as_deref()
-                            .unwrap_or("")
+                        previous.unwrap_or("")
                     },
                 ),
             ],
@@ -750,7 +793,9 @@ impl GameDownloadAgent {
             .await
             .map_err(|e| ApplicationDownloadError::Communication(e.into()))
     }
+}
 
+impl GameDownloadAgent {
     // Sets up progress for download writes
     fn setup_progress(&self) {
         let dl_info = lock!(self.dl_info);
