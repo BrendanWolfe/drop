@@ -173,6 +173,9 @@ impl ProcessManager<'_> {
             .unwrap_or_else(|| panic!("Could not get installed version of {}", &game_id));
         db_handle.applications.transient_statuses.remove(&meta);
 
+        let successful_installer = process.installer
+            && !process.manually_killed
+            && result.as_ref().is_ok_and(ExitStatus::success);
         let current_state = db_handle.applications.game_statuses.get_mut(&game_id);
         if let Some(GameDownloadStatus::Installed { install_type, .. }) = current_state
             && !process.manually_killed
@@ -187,6 +190,9 @@ impl ProcessManager<'_> {
                         && data.target_platform == meta.target_platform
                     {
                         data.setup_completed = Some(true);
+                        if successful_installer {
+                            data.installer_cleanup_pending = Some(SystemTime::now());
+                        }
                         data.installed_version = db_handle
                             .applications
                             .game_versions
@@ -196,6 +202,13 @@ impl ProcessManager<'_> {
                     }
                 }
             }
+        }
+
+        if successful_installer {
+            // A successful installer exit is not enough to delete inputs if
+            // setup launched another process. Require a valid installed location.
+            crate::resolution::ensure_installer_location(&mut db_handle, &meta);
+            games::downloads::installer_cleanup::schedule(self.app_handle.clone(), meta.clone());
         }
 
         let elapsed = process.start.elapsed().unwrap_or(Duration::ZERO);
@@ -442,7 +455,7 @@ impl ProcessManager<'_> {
                 version_id: version_name,
                 install_type: InstalledGameType::Installed | InstalledGameType::SetupRequired,
                 ..
-            } => version_name,
+            } => version_name.clone(),
             _ => return Err(ProcessError::NotInstalled),
         };
         let resolved_install_dir = db_lock
@@ -456,16 +469,17 @@ impl ProcessManager<'_> {
         debug!(
             "Launching process {:?} with version {:?}",
             &game_id,
-            db_lock.applications.game_versions.get(version_name)
+            db_lock.applications.game_versions.get(&version_name)
         );
 
-        let game_version = db_lock
+        let locate_after_setup = db_lock
             .applications
             .game_versions
-            .get(version_name)
-            .ok_or(ProcessError::InvalidVersion)?;
+            .get(&version_name)
+            .ok_or(ProcessError::InvalidVersion)?
+            .locate_after_setup;
 
-        if rerun_installer && !game_version.locate_after_setup {
+        if rerun_installer && !locate_after_setup {
             return Err(ProcessError::InvalidArguments(
                 "This version is not an installer package.".into(),
             ));
@@ -478,10 +492,10 @@ impl ProcessManager<'_> {
                     ..
                 }
             );
-        let installer = run_setup && game_version.locate_after_setup;
-        let location = if !run_setup && game_version.locate_after_setup {
+        let installer = run_setup && locate_after_setup;
+        let location = if !run_setup && locate_after_setup {
             Some(
-                crate::resolution::located_installer_game(&db_lock, &meta).ok_or_else(|| {
+                crate::resolution::ensure_installer_location(&mut db_lock, &meta).ok_or_else(|| {
                     ProcessError::InvalidArguments(
                         "Locate the installed game and its executable before playing.".into(),
                     )
@@ -490,6 +504,7 @@ impl ProcessManager<'_> {
         } else {
             None
         };
+        let game_version = &db_lock.applications.game_versions[&version_name];
         let game_root = location
             .as_ref()
             .map(|location| location.root.to_string_lossy().into_owned());
@@ -732,6 +747,15 @@ impl ProcessManager<'_> {
         let child = command.spawn()?;
 
         let launch_process_handle = Arc::new(SharedChild::new(child)?);
+
+        if installer && let Ok(mut data) = games::downloads::drop_data::DropData::read(Path::new(install_dir))
+            && data.game_id == meta.id && data.game_version == meta.version && data.target_platform == meta.target_platform
+            && data.installer_cleanup_pending.is_some()
+        {
+            // A new installer run supersedes any pending cleanup from an older run.
+            data.installer_cleanup_pending = None;
+            data.write();
+        }
 
         db_lock
             .applications

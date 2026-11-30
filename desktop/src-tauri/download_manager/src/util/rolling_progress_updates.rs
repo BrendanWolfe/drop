@@ -38,7 +38,7 @@ impl<const S: usize> RollingProgressWindow<S> {
         let amount = valid.len();
         let sum = valid.into_iter().sum::<usize>();
 
-        sum / amount
+        sum.checked_div(amount).unwrap_or(0)
     }
     pub fn reset(&self) {
         self.window

@@ -13,7 +13,7 @@ export type InstallerAssetSelection = {
   kind: "file" | "folder";
   archiveEntry?: string;
 };
-export const installerAssetPrefix = "installer-asset-";
+export { installerAssetPrefix } from "./installer-asset-id.ts";
 const defaultMaxFiles = 100_000;
 
 export function companionFileLimit(

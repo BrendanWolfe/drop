@@ -96,11 +96,16 @@ export default defineEventHandler(async (h3) => {
     },
   });
 
-  const sizes = await Promise.all(
-    game.versions!.map(
-      async (v) => (await gameSizeManager.getVersionSize(v.versionId))!,
-    ),
-  );
+  const sizes = (
+    await Promise.all(
+      game.versions!.map((v) =>
+        gameSizeManager.getStoreVersionSize(
+          v.versionId,
+          v.locateAfterSetup || !!v.installerBundleId,
+        ),
+      ),
+    )
+  ).filter((size) => size !== null);
 
   const platforms = new Set(
     game
@@ -112,6 +117,7 @@ export default defineEventHandler(async (h3) => {
   );
 
   const emulatorRequirements = getEmulatorRequirements(game.versions);
+  const hasVersions = game.versions.length > 0;
 
   const gameV: Omit<typeof game, "versions"> = game;
 
@@ -123,6 +129,7 @@ export default defineEventHandler(async (h3) => {
     emulatorRequirements,
     rating,
     sizes,
+    hasVersions,
     platforms: platforms.values().toArray(),
   };
 });

@@ -739,9 +739,6 @@ impl DownloadManagerBuilder {
         send!(self.sender, DownloadManagerSignal::Go);
     }
     fn report_activity(&self, meta: &DownloadableMetadata, state: &str, error: Option<String>) {
-        if meta.download_type == database::DownloadType::InstallerAsset {
-            return;
-        }
         let Some(session_id) = self.sessions.get(meta) else {
             return;
         };
@@ -771,18 +768,36 @@ impl DownloadManagerBuilder {
         app_emit!(&self.app_handle, "update_stats", event_data);
     }
     fn push_ui_queue_update(&self) {
+        let status = *lock!(self.status);
         let queue = &self.download_queue.read();
         let queue_objs = queue
             .iter()
-            .map(|key| {
+            .enumerate()
+            .map(|(index, key)| {
                 let val = self.download_agent_registry.get(key).unwrap();
+                let item_status = val.status();
+                let download = val.dl_progress();
+                let dl_current = download.sum();
+                let dl_max = download.get_max();
+                // Read the active agent's own speed, not a shared UI speed
+                // sample that could belong to the previous download.
+                let dl_eta_seconds = if index == 0
+                    && status == DownloadManagerStatus::Downloading
+                    && item_status == DownloadStatus::Downloading
+                {
+                    download.estimate_seconds(dl_max.saturating_sub(dl_current))
+                } else {
+                    None
+                };
                 QueueUpdateEventQueueData {
                     meta: DownloadableMetadata::clone(key),
+                    session_id: self.sessions.get(key).cloned(),
                     label: val.label(),
-                    status: val.status(),
-                    dl_progress: val.dl_progress().get_progress(),
-                    dl_current: val.dl_progress().sum(),
-                    dl_max: val.dl_progress().get_max(),
+                    status: item_status,
+                    dl_progress: download.get_progress(),
+                    dl_current,
+                    dl_max,
+                    dl_eta_seconds,
                     disk_progress: val.disk_progress().get_progress(),
                     disk_current: val.disk_progress().sum(),
                     disk_max: val.disk_progress().get_max(),
@@ -791,7 +806,7 @@ impl DownloadManagerBuilder {
             .collect();
 
         let event_data = QueueUpdateEvent {
-            status: *lock!(self.status),
+            status,
             queue: queue_objs,
         };
         app_emit!(&self.app_handle, "update_queue", event_data);

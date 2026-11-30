@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::default::Default;
 use std::ffi::CString;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::mem;
 use std::path::Path;
 use std::ptr;
@@ -15,6 +15,24 @@ use error::{ArchiveError, ArchiveResult};
 
 const BLOCK_SIZE: usize = 10240;
 
+// libarchive3-sys 0.1 declares these callbacks as pointers to function-pointer
+// storage, rather than as function pointers. Bind the actual C signatures.
+extern "C" {
+    fn archive_read_support_format_zip_seekable(archive: *mut ffi::Struct_archive) -> libc::c_int;
+    fn archive_read_set_seek_callback(
+        archive: *mut ffi::Struct_archive,
+        callback: Option<ffi::archive_seek_callback>,
+    ) -> libc::c_int;
+    fn archive_read_open2(
+        archive: *mut ffi::Struct_archive,
+        data: *mut c_void,
+        open: Option<ffi::archive_open_callback>,
+        read: Option<ffi::archive_read_callback>,
+        skip: Option<ffi::archive_skip_callback>,
+        close: Option<ffi::archive_close_callback>,
+    ) -> libc::c_int;
+}
+
 unsafe extern "C" fn stream_read_callback(
     handle: *mut ffi::Struct_archive,
     data: *mut c_void,
@@ -25,10 +43,62 @@ unsafe extern "C" fn stream_read_callback(
     match pipe.read_bytes() {
         Ok(size) => size as ssize_t,
         Err(e) => {
-            let desc = CString::new(e.to_string()).unwrap();
-            ffi::archive_set_error(handle, e.raw_os_error().unwrap_or(0), desc.as_ptr());
+            set_io_error(handle, e);
             -1 as ssize_t
         }
+    }
+}
+
+unsafe fn set_io_error(handle: *mut ffi::Struct_archive, error: io::Error) {
+    let desc = CString::new(error.to_string().replace('\0', "?")).unwrap();
+    ffi::archive_set_error(
+        handle,
+        error.raw_os_error().unwrap_or(0),
+        b"%s\0".as_ptr() as _,
+        desc.as_ptr(),
+    );
+}
+
+unsafe extern "C" fn stream_seek_callback(
+    handle: *mut ffi::Struct_archive,
+    data: *mut c_void,
+    offset: i64,
+    whence: libc::c_int,
+) -> i64 {
+    let pipe = &mut *(data as *mut Pipe);
+    let position = match whence {
+        libc::SEEK_SET if offset >= 0 => SeekFrom::Start(offset as u64),
+        libc::SEEK_CUR => SeekFrom::Current(offset),
+        libc::SEEK_END => SeekFrom::End(offset),
+        _ => return ffi::ARCHIVE_FATAL as i64,
+    };
+    match pipe.reader.seek(position).and_then(|n| {
+        if n <= i64::MAX as u64 {
+            Ok(n as i64)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Archive offset out of range",
+            ))
+        }
+    }) {
+        Ok(n) => n,
+        Err(error) => {
+            set_io_error(handle, error);
+            ffi::ARCHIVE_FATAL as i64
+        }
+    }
+}
+
+unsafe extern "C" fn stream_skip_callback(
+    handle: *mut ffi::Struct_archive,
+    data: *mut c_void,
+    request: i64,
+) -> i64 {
+    if stream_seek_callback(handle, data, request, libc::SEEK_CUR) < 0 {
+        ffi::ARCHIVE_FATAL as i64
+    } else {
+        request
     }
 }
 
@@ -37,7 +107,8 @@ pub trait Reader: Handle {
 
     /// Unlike next_header, distinguish a clean EOF from a corrupt archive.
     fn next_header_checked(&mut self) -> ArchiveResult<Option<&mut ReaderEntry>> {
-        let result = unsafe { ffi::archive_read_next_header(self.handle(), &mut self.entry().handle) };
+        let result =
+            unsafe { ffi::archive_read_next_header(self.handle(), &mut self.entry().handle) };
         match result {
             ffi::ARCHIVE_OK => Ok(Some(self.entry())),
             ffi::ARCHIVE_EOF => Ok(None),
@@ -51,7 +122,13 @@ pub trait Reader: Handle {
 
     /// Read entry data as a byte stream, including zero-filled sparse regions.
     fn read_data(&self, buffer: &mut [u8]) -> ArchiveResult<usize> {
-        let result = unsafe { ffi::archive_read_data(self.handle(), buffer.as_mut_ptr() as *mut c_void, buffer.len()) };
+        let result = unsafe {
+            ffi::archive_read_data(
+                self.handle(),
+                buffer.as_mut_ptr() as *mut c_void,
+                buffer.len(),
+            )
+        };
         if result < 0 {
             Err(ArchiveError::Sys(self.err_code(), self.err_msg()))
         } else {
@@ -113,16 +190,31 @@ pub struct ReaderEntry {
     handle: *mut ffi::Struct_archive_entry,
 }
 
+trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+struct ReadOnly<T>(T);
+impl<T: Read> Read for ReadOnly<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+impl<T> Seek for ReadOnly<T> {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
 struct Pipe {
-    reader: Box<dyn Read>,
+    reader: Box<dyn ReadSeek>,
     buffer: Vec<u8>,
 }
 
 impl Pipe {
-    fn new<T: Any + Read>(src: T) -> Self {
+    fn new<T: Any + Read + Seek>(src: T, buffer_size: usize) -> Self {
         Pipe {
             reader: Box::new(src),
-            buffer: vec![0; 8192],
+            buffer: vec![0; buffer_size],
         }
     }
 
@@ -139,13 +231,19 @@ impl FileReader {
         #[cfg(windows)]
         let c_file = {
             use std::os::windows::ffi::OsStrExt;
-            file.as_ref().as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>()
+            file.as_ref()
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>()
         };
         unsafe {
             #[cfg(not(windows))]
-            let result = ffi::archive_read_open_filename(builder.handle(), c_file.as_ptr(), BLOCK_SIZE);
+            let result =
+                ffi::archive_read_open_filename(builder.handle(), c_file.as_ptr(), BLOCK_SIZE);
             #[cfg(windows)]
-            let result = ffi::archive_read_open_filename_w(builder.handle(), c_file.as_ptr(), BLOCK_SIZE);
+            let result =
+                ffi::archive_read_open_filename_w(builder.handle(), c_file.as_ptr(), BLOCK_SIZE);
             match result {
                 ffi::ARCHIVE_OK => {
                     builder.consume();
@@ -185,15 +283,30 @@ impl Drop for FileReader {
 }
 
 impl StreamReader {
-    pub fn open<T: Any + Read>(mut builder: Builder, src: T) -> ArchiveResult<Self> {
+    pub fn open<T: Any + Read>(builder: Builder, src: T) -> ArchiveResult<Self> {
+        Self::open_pipe(builder, Pipe::new(ReadOnly(src), 8192), false)
+    }
+
+    fn open_pipe(mut builder: Builder, pipe: Pipe, seekable: bool) -> ArchiveResult<Self> {
+        let mut pipe = Box::new(pipe);
         unsafe {
-            let mut pipe = Box::new(Pipe::new(src));
             let pipe_ptr: *mut c_void = &mut *pipe as *mut Pipe as *mut c_void;
-            match ffi::archive_read_open(
+            if seekable
+                && archive_read_set_seek_callback(builder.handle(), Some(stream_seek_callback))
+                    != ffi::ARCHIVE_OK
+            {
+                return Err(ArchiveError::from(&builder as &dyn Handle));
+            }
+            match archive_read_open2(
                 builder.handle(),
                 pipe_ptr,
                 None,
                 Some(stream_read_callback),
+                if seekable {
+                    Some(stream_skip_callback)
+                } else {
+                    None
+                },
                 None,
             ) {
                 ffi::ARCHIVE_OK => {
@@ -206,8 +319,10 @@ impl StreamReader {
                     Ok(reader)
                 }
                 _ => {
+                    let error = ArchiveError::from(&builder as &dyn Handle);
+                    ffi::archive_read_free(builder.handle());
                     builder.consume();
-                    Err(ArchiveError::from(&builder as &dyn Handle))
+                    Err(error)
                 }
             }
         }
@@ -237,6 +352,15 @@ impl Drop for StreamReader {
 impl Builder {
     pub fn new() -> Self {
         Builder::default()
+    }
+
+    pub fn support_seekable_zip(&self) -> ArchiveResult<()> {
+        let result = unsafe { archive_read_support_format_zip_seekable(self.handle()) };
+        if result == ffi::ARCHIVE_OK {
+            Ok(())
+        } else {
+            Err(ArchiveError::from(self as &dyn Handle))
+        }
     }
 
     pub fn support_compression(&mut self, compression: ReadCompression) -> ArchiveResult<()> {
@@ -353,6 +477,13 @@ impl Builder {
     pub fn open_stream<T: Any + Read>(self, src: T) -> ArchiveResult<StreamReader> {
         self.check_consumed()?;
         StreamReader::open(self, src)
+    }
+
+    /// Open with a seek callback so ZIP uses its central directory (including
+    /// ZIP64 sizes and Unix file types) rather than inferring from local headers.
+    pub fn open_seekable<T: Any + Read + Seek>(self, src: T) -> ArchiveResult<StreamReader> {
+        self.check_consumed()?;
+        StreamReader::open_pipe(self, Pipe::new(src, 64 * 1024), true)
     }
 
     fn check_consumed(&self) -> ArchiveResult<()> {

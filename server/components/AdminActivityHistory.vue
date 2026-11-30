@@ -156,7 +156,11 @@
                 <template v-else
                   ><p class="font-medium text-zinc-100">{{ item.gameTitle }}</p>
                   <p class="mt-1 text-xs text-zinc-500">
-                    {{ `${item.versionId} · ${item.platform}` }}
+                    {{
+                      [item.versionId, item.platform]
+                        .filter(Boolean)
+                        .join(" · ")
+                    }}
                   </p>
                   <p class="mt-2 text-xs tabular-nums text-zinc-400">
                     {{

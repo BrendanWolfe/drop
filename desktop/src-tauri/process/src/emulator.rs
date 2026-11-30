@@ -13,6 +13,66 @@ fn invalid(message: &str) -> ProcessError {
     ProcessError::InvalidArguments(message.into())
 }
 
+#[cfg(windows)]
+fn windows_program_candidates(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    std::iter::once(path.to_owned()).chain(
+        ["exe", "com", "cmd", "bat"]
+            .into_iter()
+            .filter(move |_| path.extension().is_none())
+            .map(|extension| path.with_extension(extension)),
+    )
+}
+
+fn resolve_program(
+    token: &str,
+    emulator_dir: &Path,
+    search_path: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, ProcessError> {
+    let path = Path::new(token);
+    if path.is_absolute() && path.is_file() {
+        return Ok(path.to_owned());
+    }
+    if !path.is_absolute() {
+        let local = emulator_dir.join(path);
+        #[cfg(windows)]
+        let candidates = windows_program_candidates(&local);
+        #[cfg(not(windows))]
+        let candidates = std::iter::once(local);
+        for candidate in candidates {
+            if let Ok(resolved) = dunce::canonicalize(&candidate)
+                && resolved.starts_with(emulator_dir)
+                && resolved.is_file()
+            {
+                return Ok(candidate);
+            }
+        }
+    }
+    // Only a bare program name is searched. Do not resolve empty/relative
+    // PATH entries against Drop's working directory.
+    if !token.is_empty() && !token.contains(['/', '\\', ':']) {
+        for dir in search_path.into_iter().flat_map(std::env::split_paths) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            let candidate = dir.join(path);
+            #[cfg(unix)]
+            if candidate.metadata().is_ok_and(|metadata| {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            }) {
+                return Ok(candidate);
+            }
+            #[cfg(windows)]
+            if let Some(found) = windows_program_candidates(&candidate).find(|p| p.is_file()) {
+                return Ok(found);
+            }
+        }
+    }
+    Err(invalid(&format!(
+        "Emulator command '{token}' was not found. Use an absolute path, a file inside the emulator folder, or a program on PATH."
+    )))
+}
+
 fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && !path
@@ -104,7 +164,13 @@ pub fn prepare_direct_open(
     let values = [("emulatorDir", emulator_dir.to_string_lossy().into_owned())];
     let mut parsed = ParsedCommand::parse(command.into())?;
     parsed.command = expand(&parsed.command, &values, false);
-    parsed.make_absolute(emulator_dir);
+    parsed.command = resolve_program(
+        &parsed.command,
+        &emulator_dir,
+        std::env::var_os("PATH").as_deref(),
+    )?
+    .to_string_lossy()
+    .into_owned();
     parsed.args = parsed
         .args
         .iter()
@@ -162,6 +228,14 @@ pub fn prepare(
         ("emulatorDir", emulator_dir.to_string_lossy().into_owned()),
         ("configDir", config_dir.to_string_lossy().into_owned()),
     ];
+    let mut command = ParsedCommand::parse(launch.command.clone())?;
+    command.command = resolve_program(
+        &expand(&command.command, &values, false),
+        &emulator_dir,
+        std::env::var_os("PATH").as_deref(),
+    )?
+    .to_string_lossy()
+    .into_owned();
     if let Some(profile) = profile {
         for file in &profile.config_files {
             if !safe_path(&file.path) || file.content.len() > 262144 {
@@ -196,9 +270,6 @@ pub fn prepare(
             }
         }
     }
-    let mut command = ParsedCommand::parse(launch.command.clone())?;
-    command.command = expand(&command.command, &values, false);
-    command.make_absolute(emulator_dir);
     command.args = command
         .args
         .iter()
@@ -243,6 +314,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("Player's {gameDir} emulator");
         fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("emulator gui"), "fixture").unwrap();
         let command = prepare_direct_open(
             "DATA='{emulatorDir}' 'emulator gui' --data '{emulatorDir}/settings' --gui",
             &dir,
@@ -254,7 +326,7 @@ mod tests {
             ["--data", &format!("{}/settings", dir.display()), "--gui"]
         );
         assert_eq!(command.env, [format!("DATA={}", dir.display())]);
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let roundtrip = ParsedCommand::parse(command.reconstruct()).unwrap();
         assert_eq!(roundtrip.args[1], format!("{}/settings", dir.display()));
     }
@@ -284,6 +356,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rom = dir.path().join("Player's {gameDir}.rom");
         fs::write(&rom, "rom").unwrap();
+        fs::write(dir.path().join("emulator"), "fixture").unwrap();
         let command = prepare(
             &launch(EmulatorLaunchMode::Cli, "emulator --run '{rom}'"),
             &ParsedCommand::parse("\"Player's {gameDir}.rom\"".into()).unwrap(),
@@ -300,6 +373,7 @@ mod tests {
     #[test]
     fn ui_templates_are_isolated_json_safe_and_preserve_user_edits() {
         let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("emulator"), "fixture").unwrap();
         let mut launch = launch(
             EmulatorLaunchMode::Ui,
             "emulator --config '{configDir}/settings.json'",
@@ -352,8 +426,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn resolves_bare_interpreters_from_path_but_prefers_bundled_programs() {
+        use std::os::unix::fs::PermissionsExt;
+        let emulator = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let script = bin.path().join("fixture-interpreter");
+        fs::write(&script, "#!/bin/sh").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let resolve = |token| resolve_program(token, emulator.path(), Some(bin.path().as_os_str()));
+        assert_eq!(resolve("fixture-interpreter").unwrap(), script);
+        assert_eq!(resolve(script.to_str().unwrap()).unwrap(), script);
+        assert!(resolve("./fixture-interpreter").is_err());
+        let bundled = emulator.path().join("fixture-interpreter");
+        fs::write(&bundled, "fixture").unwrap();
+        assert_eq!(resolve("fixture-interpreter").unwrap(), bundled);
+        assert!(
+            resolve("missing-interpreter")
+                .unwrap_err()
+                .to_string()
+                .contains("PATH")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn refuses_symlinked_config_directories() {
         let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("emulator"), "fixture").unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join(".drop-emulator")).unwrap();
         assert!(

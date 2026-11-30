@@ -90,7 +90,7 @@
               works with this installer.
             </span>
             <input
-              v-if="file.path"
+              v-if="file.path && !file.copy_paths?.length"
               :value="file.path"
               :title="file.path"
               readonly
@@ -98,9 +98,35 @@
               @click="($event.currentTarget as HTMLInputElement).select()"
             />
           </label>
+          <div v-if="file.progress" class="space-y-1.5 px-1 pb-1 pt-1.5">
+            <div
+              class="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-zinc-300"
+            >
+              <span
+                v-if="file.progress.percent !== undefined"
+                class="font-medium text-zinc-100"
+              >
+                {{ file.progress.percent }}%
+              </span>
+              <span v-if="file.progress.eta">{{ file.progress.eta }}</span>
+            </div>
+            <div
+              role="progressbar"
+              :aria-label="`${file.name} download progress`"
+              :aria-valuenow="file.progress.percent"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              class="h-1.5 overflow-hidden rounded-full bg-zinc-950/60"
+            >
+              <div
+                class="h-full rounded-full bg-blue-500 transition-[width] duration-300 motion-reduce:transition-none"
+                :style="{ width: `${file.progress.percent ?? 0}%` }"
+              />
+            </div>
+          </div>
         </div>
         <button
-          v-if="file.path"
+          v-if="file.path && !file.copy_paths?.length"
           type="button"
           :aria-label="`${file.alternate ? 'Copy installed path' : 'Copy path'} for ${file.name}`"
           class="min-h-10 min-w-24 shrink-0 rounded-md bg-zinc-700 px-3 text-sm font-medium text-zinc-100 hover:bg-zinc-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
@@ -169,6 +195,48 @@
           class="inline-flex min-h-10 items-center px-2 text-sm font-medium text-blue-300 hover:underline"
           >View source game</NuxtLink
         >
+        <ul
+          v-if="file.copy_paths?.length"
+          class="w-full space-y-1.5"
+          :aria-label="`Copy paths for ${file.name}`"
+        >
+          <li
+            v-for="(entry, index) in file.copy_paths"
+            :key="`${file.key}:${index}`"
+            class="flex flex-wrap items-end gap-2 rounded-md bg-zinc-900/70 p-2"
+          >
+            <label class="min-w-0 flex-1 space-y-1">
+              <span
+                class="block break-words text-xs font-medium text-zinc-200"
+                >{{ entry.name }}</span
+              >
+              <input
+                v-if="entry.path"
+                :value="entry.path"
+                :title="entry.path"
+                readonly
+                class="block w-full min-w-0 rounded border-0 bg-zinc-950/60 px-2 py-2 font-mono text-xs text-zinc-300 focus:ring-2 focus:ring-blue-400"
+                @click="($event.currentTarget as HTMLInputElement).select()"
+              />
+              <span v-else-if="file.path" class="block text-xs text-amber-200"
+                >File path unavailable</span
+              >
+            </label>
+            <button
+              v-if="entry.path"
+              type="button"
+              class="min-h-10 min-w-24 shrink-0 rounded-md bg-zinc-700 px-3 text-sm font-medium text-zinc-100 hover:bg-zinc-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+              :aria-label="`Copy path for ${entry.name}`"
+              @click="
+                copyPath({ ...entry, key: `${file.key}:${index}` }, $event)
+              "
+            >
+              {{
+                copiedFile === `${file.key}:${index}` ? "Copied" : "Copy path"
+              }}
+            </button>
+          </li>
+        </ul>
       </li>
     </ul>
     <button
@@ -190,6 +258,10 @@
     <p v-if="folderNotice" role="status" class="text-xs text-emerald-300">
       {{ folderNotice }}
     </p>
+    <p v-if="cleanupNotice" role="status" class="text-xs text-zinc-400">
+      Temporary companion files were removed after setup. You can download them
+      again to rerun the installer.
+    </p>
     <p v-if="actionError" role="alert" class="text-sm text-red-300">
       {{ actionError }}
     </p>
@@ -210,6 +282,10 @@
       </p>
       <p v-if="deleting?.shared" class="text-sm text-amber-200">
         Other installers that use this download will also lose access to it.
+      </p>
+      <p v-if="deleting?.grouped" class="text-sm text-amber-200">
+        This ZIP is one download. All listed paths from it will be unavailable
+        until you download it again.
       </p>
       <p v-if="deleteError" role="alert" class="text-sm text-red-300">
         {{ deleteError }}
@@ -253,6 +329,8 @@ import {
 } from "@heroicons/vue/20/solid";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { DownloadableType } from "~/types";
+import { companionTransfer } from "~/utils/installer-companion-progress";
 
 type CompanionFile = {
   name: string;
@@ -261,7 +339,9 @@ type CompanionFile = {
   queued: boolean;
   folder_path: string | null;
   shared: boolean;
+  copy_paths?: CompanionCopyPath[];
 };
+type CompanionCopyPath = { name: string; path: string | null };
 type LibraryInput = {
   gameId: string;
   gameName: string;
@@ -292,6 +372,8 @@ type FileRow = {
   alternate?: boolean;
   source?: LibraryInput;
   status?: string;
+  progress?: { percent: number | undefined; eta: string | undefined };
+  copy_paths?: CompanionCopyPath[];
 };
 const props = defineProps<{
   gameId: string;
@@ -303,42 +385,66 @@ const supportFiles = computed(() =>
   files.value.filter((file) => !file.asset_id),
 );
 const inputs = ref<LibraryInput[]>([]);
+const queue = useQueueState();
 const rows = computed<FileRow[]>(() => [
   ...files.value
     .filter((file) => file.asset_id)
-    .map((file) => ({
-      ...file,
-      folderPath: file.folder_path,
-      key: file.asset_id ?? `bundled:${file.name}`,
-      status: file.asset_id
-        ? file.path
+    .map((file) => {
+      const transfer =
+        !file.path && file.asset_id
+          ? companionTransfer(queue.value, {
+              id: props.gameId,
+              version: file.asset_id,
+              downloadType: DownloadableType.InstallerAsset,
+            })
+          : undefined;
+      return {
+        ...file,
+        folderPath: file.folder_path,
+        key: file.asset_id ?? `bundled:${file.name}`,
+        status: file.path
           ? "Ready to use"
           : file.queued
             ? "In the download queue"
-            : "Not downloaded yet"
-        : undefined,
-    })),
-  ...inputs.value.map((source) => ({
-    key: `${source.versionId}:${source.kind}:${source.path}`,
-    name: source.name || source.path || "Game folder",
-    path: source.copyPath ?? source.installedCopyPath ?? null,
-    folderPath: source.folderPath,
-    alternate: !source.copyPath && !!source.installedCopyPath,
-    status: source.copyPath ? "Ready to use" : inputStatus[source.status.type],
-    source,
-  })),
+            : "Not downloaded yet",
+        ...transfer,
+      };
+    }),
+  ...inputs.value.map((source) => {
+    const transfer = source.copyPath
+      ? undefined
+      : companionTransfer(queue.value, {
+          id: source.gameId,
+          version: source.versionId,
+          downloadType: DownloadableType.Game,
+        });
+    return {
+      key: `${source.versionId}:${source.kind}:${source.path}`,
+      name: source.name || source.path || "Game folder",
+      path: source.copyPath ?? source.installedCopyPath ?? null,
+      folderPath: source.folderPath,
+      alternate: !source.copyPath && !!source.installedCopyPath,
+      status: source.copyPath
+        ? "Ready to use"
+        : inputStatus[source.status.type],
+      ...transfer,
+      source,
+    };
+  }),
 ]);
 const copiedFile = ref("");
 const loadError = ref("");
 const inputError = ref(false);
 const copyError = ref("");
 const folderNotice = ref("");
+const cleanupNotice = ref(false);
 const actionError = ref("");
 const deleting = ref<{
   name: string;
   assetId: string;
   versionId: string;
   shared?: boolean;
+  grouped?: boolean;
 }>();
 const deletingBusy = ref(false);
 const deleteError = ref("");
@@ -402,6 +508,11 @@ onMounted(() => {
     listen("update_library", refresh),
     listen<string>("installer_assets_changed", ({ payload }) => {
       if (payload === props.gameId) void refresh();
+    }),
+    listen<string>("installer_companions_cleaned", ({ payload }) => {
+      if (payload !== props.gameId) return;
+      cleanupNotice.value = true;
+      void refresh();
     }),
     listen<[string, string]>("installer_companion_error", ({ payload }) => {
       if (payload[0] === props.gameId) downloadError.value = payload[1];
@@ -495,6 +606,7 @@ function confirmDelete(file: FileRow) {
     assetId: file.asset_id,
     versionId: props.versionId,
     shared: file.shared,
+    grouped: !!file.copy_paths?.length,
   };
 }
 

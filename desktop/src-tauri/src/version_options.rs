@@ -40,6 +40,8 @@ pub struct VersionDownloadOption {
     pub installer_package: bool,
     #[serde(default)]
     pub locate_after_setup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_launch_path: Option<String>,
     #[serde(default)]
     installed_platform: Option<Platform>,
     #[serde(default)]

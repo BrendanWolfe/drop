@@ -1,4 +1,4 @@
-use std::{mem, sync::Arc};
+use std::{mem, sync::Arc, time::Duration};
 
 use anyhow::anyhow;
 use log::{info, warn};
@@ -10,7 +10,7 @@ use tokio::{
         tcp::{OwnedReadHalf, OwnedWriteHalf},
     },
     spawn,
-    sync::Mutex,
+    sync::{Mutex, watch},
 };
 use waitmap::WaitMap;
 
@@ -37,6 +37,20 @@ pub struct DropServer {
     server: TcpListener,
     write_stream: Mutex<OwnedWriteHalf>,
     waitmap: WaitMap<String, TorrentialBound>,
+    disconnected: watch::Sender<()>,
+}
+
+async fn bounded_manifest_rpc(
+    server: Arc<DropServer>,
+    message: TorrentialBound,
+    mut disconnected: watch::Receiver<()>,
+) -> anyhow::Result<()> {
+    tokio::select! {
+        result = generate_manifest_rpc(server, message) => result,
+        _ = disconnected.changed() => Ok(()),
+        _ = tokio::time::sleep(Duration::from_secs(6 * 60 * 60)) =>
+            Err(anyhow!("Torrential manifest generation timed out")),
+    }
 }
 
 fn decode_error_payload(data: &[u8]) -> Result<ServiceError, anyhow::Error> {
@@ -67,7 +81,13 @@ impl DropServer {
 
         match message.type_.unwrap() {
             TorrentialBoundType::GENERATE_MANIFEST => {
-                spawn_rpc!(myself, message, generate_manifest_rpc);
+                let disconnected = myself.disconnected.subscribe();
+                spawn(async move {
+                    call_rpc(myself, message, async move |server, message| {
+                        bounded_manifest_rpc(server, message, disconnected.clone()).await
+                    })
+                    .await
+                });
             }
             TorrentialBoundType::GENERATE_ROOT_CA => {
                 spawn_rpc!(myself, message, generate_root_ca_rpc);
@@ -102,6 +122,7 @@ impl DropServer {
         loop {
             if let Err(err) = Self::recieve_loop(myself.clone(), &mut buffered_reader).await {
                 warn!("server disconnected with error: {err:?}");
+                myself.disconnected.send_replace(());
 
                 let (drop_stream, _) = myself
                     .server
@@ -193,6 +214,7 @@ pub async fn accept_drop_server(server: TcpListener) -> Result<Arc<DropServer>, 
         server,
         write_stream: Mutex::new(write),
         waitmap: WaitMap::new(),
+        disconnected: watch::channel(()).0,
     });
 
     spawn(DropServer::recieve_subroutine(client.clone(), read));
@@ -219,7 +241,9 @@ mod tests {
 
         let mut wire_payload = StringValue::new();
         wire_payload.value = payload;
-        let encoded = wire_payload.write_to_bytes().expect("failed to encode payload");
+        let encoded = wire_payload
+            .write_to_bytes()
+            .expect("failed to encode payload");
 
         assert!(encoded.len() > 127);
 

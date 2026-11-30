@@ -99,6 +99,14 @@ class UserLibraryManager {
   }
 
   async collectionAdd(gameId: string, collectionId: string, userId: string) {
+    // The upsert's create branch does not inherit the owner filter in `where`.
+    if (
+      !(await prisma.collection.findFirst({
+        where: { id: collectionId, userId },
+        select: { id: true },
+      }))
+    )
+      throw createError({ statusCode: 404, message: "Collection not found" });
     return await prisma.collectionEntry.upsert({
       where: {
         collectionId_gameId: {

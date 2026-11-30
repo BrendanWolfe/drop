@@ -1,8 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderGameDescription } from "../utils/game-description.ts";
+import {
+  libraryDescription,
+  renderGameDescription,
+} from "../utils/game-description.ts";
 
 const objectUrl = (id: string) => `object://localhost/${id}`;
+
+test("a custom library description replaces the manual-import placeholder", () => {
+  assert.equal(
+    libraryDescription({
+      mDescription: "# Default description.",
+      mShortDescription: "Recompiled port",
+    }),
+    "Recompiled port",
+  );
+  assert.equal(
+    libraryDescription({
+      mDescription: "# Full description",
+      mShortDescription: "Short",
+    }),
+    "# Full description",
+  );
+  assert.equal(
+    libraryDescription({
+      mDescription: "",
+      mShortDescription: "Default description.",
+    }),
+    "No description has been added.",
+  );
+});
 
 test("description images use the desktop object loader", () => {
   const ids: string[] = [];

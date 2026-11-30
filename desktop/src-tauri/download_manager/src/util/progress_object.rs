@@ -116,6 +116,11 @@ impl ProgressObject {
         let max = self.get_max();
         if max == 0 { 0.0 } else { (self.sum() as f64 / max as f64).min(1.0) }
     }
+    pub fn estimate_seconds(&self, bytes_remaining: usize) -> Option<usize> {
+        let bytes_per_second = self.rolling.get_average().saturating_mul(1000);
+        (bytes_remaining > 0 && bytes_per_second > 0)
+            .then(|| bytes_remaining.div_ceil(bytes_per_second))
+    }
     pub fn get(&self, index: usize) -> Arc<AtomicUsize> {
         lock!(self.progress_instances)[index].clone()
     }

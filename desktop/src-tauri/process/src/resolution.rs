@@ -53,6 +53,35 @@ pub fn installer_location(
     })
 }
 
+/// A configured hint is relative to the package. Only auto-locate a game in a
+/// distinct child folder, never the package root, a companion, or a symlink
+/// that would lead out of that child folder.
+pub fn hinted_installer_location(
+    package: &Path,
+    hint: &str,
+    platform: Platform,
+    emulated: bool,
+) -> Option<InstallerLocation> {
+    let relative = Path::new(hint);
+    if !database::install_records::valid_relative(relative) || relative.components().count() < 2 {
+        return None;
+    }
+    let package = dunce::canonicalize(package).ok()?;
+    let root = package.join(relative.components().next()?.as_os_str());
+    if dunce::canonicalize(&root).ok()? != root {
+        return None;
+    }
+    let launcher = package.join(relative);
+    let location = installer_location(&root, &launcher, &package, platform, emulated).ok()?;
+    if location.launcher != launcher {
+        return None;
+    }
+    if !emulated {
+        ParsedCommand::for_file(&launcher, "", platform).ok()?;
+    }
+    Some(location)
+}
+
 pub fn located_installer_game(
     db: &Database,
     meta: &DownloadableMetadata,
@@ -78,9 +107,58 @@ pub fn located_installer_game(
     .filter(|current| current.root == location.root && current.launcher == location.launcher)
 }
 
+pub fn ensure_installer_location(
+    db: &mut Database,
+    meta: &DownloadableMetadata,
+) -> Option<InstallerLocation> {
+    if db.applications.installer_locations.contains_key(&meta.id) {
+        return located_installer_game(db, meta);
+    }
+    if db.applications.transient_statuses.contains_key(meta) {
+        return None;
+    }
+    let package = db.applications.resolve_install_path(meta).ok()?;
+    let version = db.applications.game_versions.get(&meta.version)?;
+    let emulated = version
+        .setups
+        .iter()
+        .any(|setup| setup.platform == meta.target_platform && setup.emulator.is_some());
+    let location = hinted_installer_location(
+        &package,
+        version.installer_launch_path.as_deref()?,
+        meta.target_platform,
+        emulated,
+    )?;
+    db.applications
+        .installer_locations
+        .insert(meta.id.clone(), location.clone());
+    Some(location)
+}
+
 #[cfg(test)]
 mod installer_tests {
     use super::*;
+
+    #[test]
+    fn resolves_only_the_configured_nested_installer_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("package");
+        let root = package.join("My Game");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("bin/Play.exe"), b"launcher").unwrap();
+        std::fs::write(package.join("Setup.exe"), b"setup").unwrap();
+        let hint = |name| hinted_installer_location(&package, name, Platform::Windows, false);
+        let location = hint("My Game/bin/Play.exe").unwrap();
+        assert_eq!(location.root, dunce::canonicalize(&root).unwrap());
+        assert!(hint("Setup.exe").is_none());
+        assert!(hint("My Game/bin/missing.exe").is_none());
+        assert!(hint("My Game/../Setup.exe").is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, package.join("Link")).unwrap();
+            assert!(hint("Link/bin/Play.exe").is_none());
+        }
+    }
 
     #[test]
     fn locate_accepts_a_nested_launcher_and_rejects_package_or_outside_files() {

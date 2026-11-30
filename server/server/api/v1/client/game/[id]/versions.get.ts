@@ -20,6 +20,7 @@ type VersionDownloadOption = {
   protonCompatible: boolean;
   installerPackage?: boolean;
   locateAfterSetup?: boolean;
+  installerLaunchPath?: string;
   protonRequiredContent: VersionDownloadOption["requiredContent"];
   size: GameVersionSize;
   requiredContent: Array<{
@@ -89,6 +90,7 @@ export default defineClientEventHandler(async (h3) => {
       onlySetup: true,
       installerBundleId: true,
       locateAfterSetup: true,
+      installerLaunchPath: true,
       launches: {
         select: {
           platform: true,
@@ -189,6 +191,9 @@ export default defineClientEventHandler(async (h3) => {
                 platform,
                 ...(v.installerBundleId ? { installerPackage: true } : {}),
                 ...(v.locateAfterSetup ? { locateAfterSetup: true } : {}),
+                ...(v.installerLaunchPath
+                  ? { installerLaunchPath: v.installerLaunchPath }
+                  : {}),
                 ...compatibility,
                 size: size!,
               }) satisfies VersionDownloadOption,

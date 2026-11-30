@@ -384,6 +384,55 @@ mod archive_reader {
             "files inside the ZIP must not become transfer chunks"
         );
         assert_eq!(manifest.size, bytes.len() as u64);
+
+        // Full manifests (game mode and pinned source expansion) must not
+        // charge one archive scan per entry or fall back to archive mode.
+        use crate::manifest::{generate_selected_manifest, ManifestWriterFactory, MAX_FILE_COUNT};
+        let read_log = std::cell::RefCell::new(String::new());
+        let manifest = generate_selected_manifest(
+            temp.path(),
+            &[],
+            |_| {},
+            |line| *read_log.borrow_mut() = line,
+            None::<&dyn ManifestWriterFactory<Writer = tokio::io::SimplexStream>>,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(manifest.size, 187_260);
+        assert_eq!(manifest.version, "2");
+        assert!(manifest.archive.is_none());
+        assert_eq!(manifest.chunks.len(), names.len().div_ceil(MAX_FILE_COUNT));
+        for chunk in manifest.chunks.values() {
+            use sha2::{Digest, Sha256};
+            assert_eq!(
+                chunk.checksum,
+                hex::encode(Sha256::digest(vec![b'x'; chunk.files.len()]))
+            );
+            assert!(chunk.files.windows(2).all(|pair| {
+                let index = |name: &str| {
+                    name.strip_prefix("assets/")
+                        .unwrap()
+                        .strip_suffix(".bin")
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap()
+                };
+                index(&pair[1].filename) == index(&pair[0].filename) + 1
+            }));
+        }
+        let log = read_log.into_inner();
+        let read = log
+            .split("; read ")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!(read <= bytes.len() * 2, "{log}");
+        eprintln!("{log}");
     }
 
     #[tokio::test]

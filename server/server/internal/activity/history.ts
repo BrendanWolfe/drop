@@ -21,6 +21,7 @@ export async function recordDownloadActivity(
   const at = new Date(Math.min(body.occurredAt, now));
   const terminal = ["Completed", "Cancelled", "Failed"].includes(body.state);
   const key = { clientId: identity.clientId, sessionId: body.sessionId };
+  const attempt = { ...key, gameId: body.gameId, versionId: body.versionId };
   const progress = {
     bytesDownloaded: BigInt(body.bytesDownloaded),
     bytesTotal: BigInt(body.bytesTotal),
@@ -30,9 +31,7 @@ export async function recordDownloadActivity(
     where: { clientId_sessionId: key },
     create: {
       ...identity,
-      ...key,
-      gameId: body.gameId,
-      versionId: body.versionId,
+      ...attempt,
       platform: body.platform,
       state: body.state,
       queuedAt: at,
@@ -45,7 +44,7 @@ export async function recordDownloadActivity(
   });
   await writer.updateMany({
     where: {
-      ...key,
+      ...attempt,
       endedAt: null,
       // An explicit terminal result wins even if the device clock moved back.
       ...(terminal ? {} : { updatedAt: { lte: at } }),
@@ -60,7 +59,7 @@ export async function recordDownloadActivity(
   });
   if (body.state === "Downloading")
     await writer.updateMany({
-      where: { ...key, startedAt: null, endedAt: null },
+      where: { ...attempt, startedAt: null, endedAt: null },
       data: { startedAt: at },
     });
 }

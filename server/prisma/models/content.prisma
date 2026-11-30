@@ -159,6 +159,7 @@ model GameVersion {
 
   onlySetup Boolean @default(false)
   locateAfterSetup Boolean @default(false)
+  autoDeleteInstallerCompanions Boolean @default(false)
   installerBundleId String? @unique
   installerLibraryInputs Json?
   installerLaunchPath String?
@@ -188,6 +189,7 @@ model InstallerAsset {
   filesystemKind String?
   filesystemKey String?
   filesystemEntry String?
+  copyPaths Json?
   manifest Json
 
   @@index([versionId])

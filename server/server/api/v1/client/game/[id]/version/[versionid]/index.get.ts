@@ -16,7 +16,13 @@ export default defineClientEventHandler(async (h3) => {
     },
     include: {
       installerAssets: {
-        select: { id: true, name: true, targetPath: true, filesystemKey: true },
+        select: {
+          id: true,
+          name: true,
+          targetPath: true,
+          filesystemKey: true,
+          copyPaths: true,
+        },
         orderBy: { name: "asc" },
       },
       launches: {
@@ -67,6 +73,12 @@ export default defineClientEventHandler(async (h3) => {
     locateAfterSetup:
       gameVersion.locateAfterSetup || !!gameVersion.installerBundleId,
     installerLibraryInputs: gameVersion.installerLibraryInputs ?? [],
+    installerAssets: gameVersion.installerAssets.map(
+      ({ copyPaths, ...asset }) => ({
+        ...asset,
+        ...(copyPaths ? { copyPaths } : {}),
+      }),
+    ),
     // Retain the old wire name for bundled support files read by older clients.
     installerCompanionFiles: gameVersion.installerBundleId
       ? gameVersion.fileList.slice(1)

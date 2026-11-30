@@ -4,6 +4,7 @@ import { readDropValidatedBody, throwingArktype } from "~/server/arktype";
 import aclManager from "~/server/internal/acls";
 import libraryManager from "~/server/internal/library";
 import { EmulatorProfile } from "~/server/internal/library/emulator-profile";
+import { InstallerFlow } from "~/server/internal/library/installer-flow";
 
 export const ImportVersion = type({
   id: "string",
@@ -35,28 +36,10 @@ export const ImportVersion = type({
   onlySetup: "boolean = false",
   delta: "boolean = false",
   archiveDownload: "boolean = false",
-  "installerFlow?": type({
-    "launchPath?": "string <= 1024",
-    libraryInputs: type({
-      gameId: "string.uuid",
-      versionId: "string.uuid",
-      kind: "'file' | 'folder'",
-      path: "string <= 1024",
-      name: "string <= 240",
-    })
-      .array()
-      .atMostLength(24),
-    filesystemInputs: type({
-      path: "string <= 4096",
-      kind: "'file' | 'folder'",
-      name: "string <= 240",
-      "archiveEntry?": "string <= 1024",
-    })
-      .array()
-      .atMostLength(24),
-  }),
+  "installerFlow?": InstallerFlow,
   "installerPackage?": type({
     executable: "string",
+    "autoDeleteCompanions?": "boolean",
     "launchPath?": "string <= 1024",
     files: "string[] <= 1000",
     platform: type.valueOf(Platform),

@@ -69,6 +69,36 @@ impl CompanionFiles {
         }
         Ok(())
     }
+
+    /// Remove only completed files recorded for the selected companion, never
+    /// the containing installation or files another installer still needs.
+    pub(super) fn prune(
+        &mut self,
+        root: &Path,
+        selected: &[&InstallerLibraryInput],
+        retained: &[&InstallerLibraryInput],
+    ) -> bool {
+        let mut removed = false;
+        self.files.retain(|name, size| {
+            if !selected.iter().any(|input| matches(input, name))
+                || retained.iter().any(|input| matches(input, name))
+                || !on_disk(root, name, *size)
+            {
+                return true;
+            }
+            let Ok(path) = payload_path(root, name) else {
+                return true;
+            };
+            if fs::remove_file(path).is_err() {
+                return true;
+            }
+            removed = true;
+            let relative = name.strip_prefix("./").unwrap_or(name);
+            self.folders.retain(|folder| !in_folder(folder, relative));
+            false
+        });
+        removed
+    }
 }
 
 fn on_disk(root: &Path, name: &str, size: u64) -> bool {
@@ -102,6 +132,42 @@ mod tests {
         assert!(matches(&input(FOLDER, "roms"), "roms/sub/game.z64"));
         assert!(!matches(&input(FOLDER, "roms"), "roms-extras/game.z64"));
         assert!(matches(&input(FOLDER, ""), "anything.n64"));
+    }
+
+    #[test]
+    fn cleanup_only_removes_recorded_unshared_files_selected_for_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("roms")).unwrap();
+        for name in [
+            "roms/setup.bin",
+            "roms/shared.bin",
+            "roms/personal.bin",
+            "save.bin",
+        ] {
+            fs::write(root.join(name), b"file").unwrap();
+        }
+        let folder = input(FOLDER, "roms");
+        let shared = input(FILE, "roms/shared.bin");
+        let mut files = CompanionFiles::default();
+        files
+            .record(
+                root,
+                std::slice::from_ref(&folder),
+                [
+                    ("roms/setup.bin".into(), 4),
+                    ("roms/shared.bin".into(), 4),
+                    ("save.bin".into(), 4),
+                ]
+                .into(),
+            )
+            .unwrap();
+        assert!(files.prune(root, &[&folder], &[&shared]));
+        assert!(!files.contains(root, &folder));
+        assert!(files.contains(root, &shared));
+        assert!(!root.join("roms/setup.bin").exists());
+        assert!(root.join("save.bin").is_file());
+        assert!(root.join("roms/personal.bin").is_file());
     }
 
     #[test]

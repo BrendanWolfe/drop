@@ -235,6 +235,37 @@ class DropletInterfaceManager {
     return this.queryProcessors;
   }
 
+  private async request<T>(
+    messageId: string,
+    timeout: number,
+    register: (
+      resolve: (value: T) => void,
+      reject: (reason: unknown) => void,
+    ) => void,
+    send: () => Promise<void>,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        register(resolve, reject);
+        timer = setTimeout(
+          () => reject(new Error("Torrential request timed out.")),
+          timeout,
+        );
+        timer.unref();
+        unsubscribe = TORRENTIAL_SERVICE.onDisconnect(() =>
+          reject(new Error("Torrential disconnected. Retry the operation.")),
+        );
+        void send().catch(reject);
+      });
+    } finally {
+      clearTimeout(timer);
+      unsubscribe?.();
+      this.callbacks.delete(messageId);
+    }
+  }
+
   /**
    * Sets up message ID,
    * sends request to torrential,
@@ -253,20 +284,24 @@ class DropletInterfaceManager {
     await TORRENTIAL_SERVICE.waitServiceHealthy();
     const messageId = crypto.randomUUID();
 
-    await TORRENTIAL_SERVICE.writeMessage(messageId, {
-      type: messageType,
-      schema: schema,
-      data: message,
-    });
-
-    return await new Promise((resolve, reject) => {
-      this.callbacks.set(messageId, {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        type: callbackType as any,
-        resolve,
-        reject,
-      });
-    });
+    return this.request(
+      messageId,
+      5 * 60 * 1000,
+      (resolve, reject) => {
+        // Generic discriminator and resolver are correlated by the caller's KT.
+        this.callbacks.set(messageId, {
+          type: callbackType,
+          resolve,
+          reject,
+        } as DropletFunctionCallbacks);
+      },
+      () =>
+        TORRENTIAL_SERVICE.writeMessage(messageId, {
+          type: messageType,
+          schema,
+          data: message,
+        }),
+    );
   }
 
   async generateDropletManifest(
@@ -283,21 +318,25 @@ class DropletInterfaceManager {
       selectedFiles,
     });
 
-    await TORRENTIAL_SERVICE.writeMessage(messageId, {
-      type: TorrentialBoundType.GENERATE_MANIFEST,
-      schema: GenerateManifestSchema,
-      data: manifestGenerationRequest,
-    });
-
-    return await new Promise<string>((resolve, reject) => {
-      this.callbacks.set(messageId, {
-        resolve,
-        reject,
-        progress,
-        log,
-        type: "manifest",
-      });
-    });
+    return this.request<string>(
+      messageId,
+      (6 * 60 + 5) * 60 * 1000,
+      (resolve, reject) => {
+        this.callbacks.set(messageId, {
+          resolve,
+          reject,
+          progress,
+          log,
+          type: "manifest",
+        });
+      },
+      () =>
+        TORRENTIAL_SERVICE.writeMessage(messageId, {
+          type: TorrentialBoundType.GENERATE_MANIFEST,
+          schema: GenerateManifestSchema,
+          data: manifestGenerationRequest,
+        }),
+    );
   }
 
   async generateRootCa() {

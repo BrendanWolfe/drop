@@ -115,6 +115,14 @@ pub(super) fn prepare_asset_root(
 }
 
 pub fn ready_asset(package: &Path, game: &str, asset: &InstallerAsset) -> Option<PathBuf> {
+    asset_payload(package, game, asset).map(|(payload, _, _)| payload)
+}
+
+fn asset_payload(
+    package: &Path,
+    game: &str,
+    asset: &InstallerAsset,
+) -> Option<(PathBuf, PathBuf, DropData)> {
     validate_root(package).ok()?;
     let meta = DownloadableMetadata::new(
         game.into(),
@@ -123,7 +131,54 @@ pub fn ready_asset(package: &Path, game: &str, asset: &InstallerAsset) -> Option
         database::DownloadType::InstallerAsset,
     );
     let (root, meta) = asset_storage(package, &meta, asset).ok()?;
-    ready_asset_payload(&root, &meta.id, &meta.version, &asset.target_path)
+    let data = read_asset_inventory(&root, &meta.id, &meta.version)?;
+    let payload = ready_payload(&data, &root, &asset.target_path)?;
+    Some((payload, root, data))
+}
+
+/// Check the shared payload once, then resolve each requested item against its
+/// completed inventory. A missing or unsafe alias never exposes a local path.
+pub fn ready_asset_copy_paths(
+    package: &Path,
+    game: &str,
+    asset: &InstallerAsset,
+) -> Option<(PathBuf, Vec<Option<PathBuf>>)> {
+    let (payload, root, data) = asset_payload(package, game, asset)?;
+    let files = data.installer_asset_files.as_ref()?;
+    let copy_paths = asset
+        .copy_paths
+        .iter()
+        .map(|copy| {
+            let name = if copy.path.is_empty() {
+                if copy.kind != InstallerLibraryInputKind::Folder {
+                    return None;
+                }
+                asset.target_path.clone()
+            } else {
+                if !database::install_records::valid_relative(Path::new(&copy.path)) {
+                    return None;
+                }
+                format!("{}/{}", asset.target_path, copy.path)
+            };
+            let path = super::integrity::payload_path(&root, &name).ok()?;
+            let present = match copy.kind {
+                InstallerLibraryInputKind::File => files.contains_key(&name) && path.is_file(),
+                InstallerLibraryInputKind::Folder => {
+                    path.is_dir()
+                        && files.keys().any(|file| {
+                            file.strip_prefix(&name)
+                                .is_some_and(|rest| rest.starts_with('/'))
+                        })
+                }
+            };
+            if !present {
+                return None;
+            }
+            let path = path.canonicalize().ok()?;
+            path.starts_with(&payload).then_some(path)
+        })
+        .collect();
+    Some((payload, copy_paths))
 }
 
 /// Inspect the destination without creating a package or reserving a download.
@@ -158,13 +213,18 @@ pub(super) fn ready_asset_payload(
     version: &str,
     target_path: &str,
 ) -> Option<PathBuf> {
+    let data = read_asset_inventory(root, owner, version)?;
+    ready_payload(&data, root, target_path)
+}
+
+fn read_asset_inventory(root: &Path, owner: &str, version: &str) -> Option<DropData> {
     validate_root(root.parent()?).ok()?;
     validate_root(root).ok()?;
     let data = DropData::read(root).ok()?;
     if data.game_id != owner || data.game_version != version {
         return None;
     }
-    ready_payload(&data, root, target_path)
+    Some(data)
 }
 
 fn ready_payload(data: &DropData, root: &Path, target_path: &str) -> Option<PathBuf> {
@@ -230,7 +290,7 @@ pub fn delete_asset(
     Ok(())
 }
 
-fn overlaps(root: &Path, protected: &Path) -> bool {
+pub(super) fn overlaps(root: &Path, protected: &Path) -> bool {
     let canonical = protected.canonicalize();
     let protected = dunce::simplified(canonical.as_deref().unwrap_or(protected));
     let root = dunce::simplified(root);
@@ -433,6 +493,7 @@ mod tests {
         assert_eq!(jobs.len(), 2);
         let asset = InstallerAsset {
             filesystem_key: None,
+            copy_paths: vec![],
             id: files[0].into(),
             name: "test".into(),
             target_path: "roms/data.nup".into(),
@@ -573,6 +634,7 @@ mod tests {
             name: "CUSA03173".into(),
             target_path: "CUSA03173".into(),
             filesystem_key: Some("b".repeat(64)),
+            copy_paths: vec![],
         };
         let meta = DownloadableMetadata::new(
             "installer".into(),
@@ -617,6 +679,42 @@ mod tests {
     }
 
     #[test]
+    fn zip_copy_paths_share_a_checked_inventory_and_never_expose_untracked_files() {
+        use database::models::data::InstallerAssetCopyPath;
+
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("package");
+        fs::create_dir(&package).unwrap();
+        let mut asset = InstallerAsset {
+            id: "zip-group".into(),
+            name: "Bundle".into(),
+            target_path: "Bundle".into(),
+            filesystem_key: Some("b".repeat(64)),
+            copy_paths: vec![],
+        };
+        let meta = DownloadableMetadata::new("installer".into(), asset.id.clone(), database::platform::Platform::HOST, database::DownloadType::InstallerAsset);
+        let (root, _) = prepare_asset_root(&package, &meta, &asset).unwrap();
+        let payload = root.join("Bundle");
+        fs::create_dir_all(payload.join("nested")).unwrap();
+        fs::write(payload.join("game.bin"), b"test").unwrap();
+        fs::write(payload.join("nested/metadata.bin"), b"meta").unwrap();
+        fs::write(payload.join("untracked.bin"), b"user").unwrap();
+        assert!(ready_asset_copy_paths(&package, "installer", &asset).is_none());
+        let mut inventory = DropData::read(&root).unwrap();
+        inventory.installer_asset_files = Some([("Bundle/game.bin".into(), 4), ("Bundle/nested/metadata.bin".into(), 4)].into());
+        inventory.write();
+        assert_eq!(ready_asset_copy_paths(&package, "installer", &asset), Some((payload.canonicalize().unwrap(), vec![])));
+        asset.copy_paths = ["game.bin", "nested/metadata.bin", "untracked.bin", "../escape"].into_iter().map(|path| InstallerAssetCopyPath {
+            name: path.into(), path: path.into(), kind: InstallerLibraryInputKind::File,
+        }).collect();
+        let (ready, paths) = ready_asset_copy_paths(&package, "installer", &asset).unwrap();
+        assert_eq!(paths, [Some(ready.join("game.bin")), Some(ready.join("nested/metadata.bin")), None, None]);
+        delete_asset(&package, &meta, &asset, std::iter::empty()).unwrap();
+        assert!(ready_asset_copy_paths(&package, "installer", &asset).is_none());
+        assert!(payload.join("untracked.bin").is_file());
+    }
+
+    #[test]
     fn filesystem_companion_is_reused_by_another_installer_and_survives_removal() {
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("first");
@@ -628,6 +726,7 @@ mod tests {
             name: "Game".into(),
             target_path: "Game".into(),
             filesystem_key: Some("a".repeat(64)),
+            copy_paths: vec![],
         };
         let metadata = DownloadableMetadata::new(
             "first".into(),
@@ -669,6 +768,7 @@ mod tests {
             name: "Game".into(),
             target_path: "Game".into(),
             filesystem_key: Some("a".repeat(64)),
+            copy_paths: vec![],
         };
         let meta = DownloadableMetadata::new(
             "installer".into(),

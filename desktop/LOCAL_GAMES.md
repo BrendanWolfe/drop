@@ -64,6 +64,27 @@ its root, leave that field blank. Both default to `CUSA03173/eboot.bin` on disk.
 Keep the source files unchanged and available. Re-import as a new version when
 they change.
 
+An extracted ZIP folder normally shows one **Copy path** for the folder. If
+setup asks for specific files, use **Add file to copy** on that folder in the
+import form and enter each file’s path inside the ZIP plus an optional label.
+These entries point into the same download and don’t change what gets hashed
+or downloaded. Separate extracted selections from the same ZIP are grouped into
+one download. Keeping a ZIP unchanged is still a separate delivery mode.
+
+The store adds the installer and companions together for a fresh download. The
+Desktop install dialog checks what this device still needs. Neither estimate
+includes space the third-party installer may need later.
+
+Enable **Delete companion downloads after setup** when importing a version or
+in the admin version list, only for companions the installed game no longer
+needs. Desktop checks the current server setting after setup succeeds and the
+game location is known. It keeps the installer and its bundled support files,
+installed games, and companions referenced by other installed installers. From
+a pinned library game, it only removes tracked companion files from a matching
+companion-only partial install. If you need those files for setup again, use
+**Download missing files**, wait for the downloads to finish, then choose
+**Run installer again**.
+
 Loose folders and folders selected inside ZIPs use the same chunked download
 queue as library games. Pause and resume from Downloads; after canceling an
 incomplete companion, **Download missing files** reuses its completed chunks.
@@ -74,6 +95,8 @@ files per companion by default; set `DROP_INSTALLER_ASSET_MAX_FILES` to change i
 On the desktop, use **Copy path** once the companion finishes, or **Download
 missing files** to retry an interrupted companion. Removing the installer
 download does not remove the installed game or shared filesystem companions.
+In **Companion files**, the active transfer shows its percentage and estimated
+time remaining. Waiting transfers show their queue status without a progress bar.
 Completed filesystem companions with the same source and destination name are
 reused in the same install directory. Their files live in
 `.drop-installer-assets` beside the installer downloads.
@@ -88,10 +111,14 @@ same relative file, **Copy installed path** offers it with a warning. This does
 not satisfy the pin; switch to the pinned version to use the normal **Copy path**.
 The companion label does not rename or copy files inside a pinned game installation.
 
-Admins can set an optional **Expected launch file**, such as `bin/Game.exe`.
-After setup, **Locate game** shows it first if it exists in the selected folder.
-You can select a subfolder next to `setup.exe`, or a folder elsewhere. Removing
-the installer package does not remove the installed game files.
+Admins can set an optional **Expected launch file**. If it names an existing
+file in a game subfolder of the installer download (for example,
+`My Game/bin/Game.exe`), Desktop locates it automatically after setup. Otherwise
+use **Locate game** to select the installed folder and launcher. Removing the
+installer package does not remove the installed game files.
+Server-enabled cloud saves are available after the game is located. For these
+installs, `<base>` in a save definition means the located game folder, not the
+installer download folder.
 For an emulated installer, choose a compatible pinned emulator when importing.
 Drop installs it as a Play dependency, not as part of the setup command. In
 **Locate game** you can select a game file or use the game folder itself.
@@ -119,6 +146,20 @@ download directories before connecting it.
 - Run setup, then **Locate game → Play** through shadPS4. Remove the installer
   download and check that the located game still exists. Check **Run installer
   again**, an existing loose-file bundle, and an ordinary game download separately.
+- Leave companion cleanup off and verify a successful setup keeps its inputs.
+  Enable it for the same version, then check that failed or cancelled setup
+  keeps them and cleanup waits for a valid game location after success. Confirm
+  a grouped ZIP disappears as one download, shared or busy inputs stay, and
+  only tracked files from the exact companion-only partial library install are
+  removed. Use **Download missing files → Run installer again** afterward.
+- For a setup version with a valid nested launch hint, verify that **Play** is
+  available without using **Locate game**. Verify that a missing launcher still
+  opens the picker. Set a description and a `<base>` cloud-save location on the
+  server, then check the Desktop library page and upload/restore a fixture save
+  from the located game folder.
+- Import the reported large ZIPs both in game mode and as archive-mode library
+  versions pinned by an installer. Compare the ZIP byte count in the import task
+  log with the source file size, and verify the resulting downloads.
 - In the install dialog, confirm that companion sizes describe the selected
   files, not the full source game. Switch between install locations with and
   without enough free space. If the installer, companion, and emulator go to
@@ -130,9 +171,22 @@ download directories before connecting it.
   installer, located game, and other companions are untouched. Reused library
   files can be opened or copied but must be managed from their source game.
 
+## Library controls
+
+On a server game’s library page, **Manage library** lets you add or remove it
+from the main library and toggle its custom collection memberships. Removing
+it from the main library keeps its downloads and custom memberships. A game
+that’s still installed but no longer in any collection appears under
+**Installed outside library**.
+
+Right-click a game in the library sidebar, or press **Shift+F10** on a focused
+game, to open its available actions. Device-local games keep their own actions
+and aren’t added to server collections.
+
 ## Administrator downloads page
 
-**Admin → Downloads** lists server-hosted game downloads, with the game title,
+**Admin → Downloads** lists server-hosted transfers, including separately
+downloaded installer companions, with the game or companion name,
 authenticated user/device, progress, status, and reported speed. It requires
 administrator access or the `downloads:read` system API permission. External
 downloads and imported game names are never reported.
@@ -140,8 +194,9 @@ downloads and imported game names are never reported.
 Updated clients send best-effort snapshots approximately every two seconds.
 Reporting failures never stop downloads. Older clients do not appear. Sessions
 become disconnected after 15 seconds without a heartbeat and disappear after
-60 seconds. There is no history, remote download control, or authoritative
-server-bandwidth accounting.
+60 seconds. **Download history** records supported clients’ reported transfers;
+older transfers that were never reported cannot be backfilled. There is no
+remote download control or authoritative server-bandwidth accounting.
 
 The active registry is in memory and intended for a single server process,
 matching the existing real-time services. Multiple server replicas require a

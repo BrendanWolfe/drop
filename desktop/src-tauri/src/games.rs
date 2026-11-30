@@ -136,7 +136,8 @@ pub async fn fetch_library_logic(
         }
         // We should always have a cache of the object
         // Pass db_handle because otherwise we get a gridlock
-        let game = match get_cached_object::<Game>(&meta.id.clone()) {
+        let game = match get_cached_object::<Game>(&format!("game/{}", meta.id))
+            .or_else(|_| get_cached_object::<Game>(&meta.id)) {
             Ok(game) => game,
             Err(err) => {
                 warn!(
@@ -202,6 +203,7 @@ pub async fn fetch_library_logic_offline(
 pub async fn fetch_game_logic(
     id: String,
     state: tauri::State<'_, Mutex<AppState>>,
+    refresh_metadata: bool,
 ) -> Result<FetchGameStruct, RemoteAccessError> {
     let version = {
         let db_lock = borrow_db_checked();
@@ -218,19 +220,26 @@ pub async fn fetch_game_logic(
         }
     };
 
-    let game = match get_cached_object::<Game>(&format!("game/{}", id)) {
-        Ok(value) => value,
-        Err(_) => {
+    let cached = get_cached_object::<Game>(&format!("game/{}", id));
+    let game = match cached {
+        Ok(value) if !refresh_metadata => value,
+        cached => {
             let client = DROP_CLIENT_ASYNC.clone();
             let response = generate_url(&["/api/v1/client/game", &id], &[])?;
             let response = client
                 .get(response)
                 .header("Authorization", generate_authorization_header()?)
+                .timeout(std::time::Duration::from_secs(5))
                 .send()
-                .await?;
+                .await;
+            let response = match response {
+                Ok(response) => response,
+                Err(_) if cached.is_ok() => return fetch_game_logic_offline(id, state, false).await,
+                Err(error) => return Err(error.into()),
+            };
 
             if response.status() == 404 {
-                let offline_fetch = fetch_game_logic_offline(id.clone(), state).await;
+                let offline_fetch = fetch_game_logic_offline(id.clone(), state, false).await;
                 if let Ok(fetch_data) = offline_fetch {
                     return Ok(fetch_data);
                 }
@@ -324,6 +333,7 @@ pub async fn fetch_game_version_options_logic(
 pub async fn fetch_game_logic_offline(
     id: String,
     _state: tauri::State<'_, Mutex<AppState>>,
+    _refresh_metadata: bool,
 ) -> Result<FetchGameStruct, RemoteAccessError> {
     let db_handle = borrow_db_checked();
     let metadata_option = db_handle.applications.installed_game_version.get(&id);
@@ -348,6 +358,7 @@ pub async fn fetch_game_logic_offline(
 pub async fn fetch_game(
     game_id: String,
     state: tauri::State<'_, Mutex<AppState>>,
+    refresh_metadata: Option<bool>,
 ) -> Result<FetchGameStruct, RemoteAccessError> {
     {
         let db = borrow_db_checked();
@@ -362,7 +373,8 @@ pub async fn fetch_game(
         fetch_game_logic,
         fetch_game_logic_offline,
         game_id,
-        state
+        state,
+        refresh_metadata.unwrap_or(false)
     )
     .await
 }

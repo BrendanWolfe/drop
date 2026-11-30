@@ -93,12 +93,18 @@ async fn create_backend(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    if options["installerAsset"].as_bool() == Some(true) && is_zip_file(&version_path) {
-        return ZipVersionBackend::indexed_zip(version_path)
-            .await
-            .map(|backend| Box::new(backend) as Box<dyn VersionBackend + Send + Sync>)
-            .inspect_err(|error| warn!("failed to index companion ZIP: {error:#}"))
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+    if is_zip_file(&version_path) {
+        match ZipVersionBackend::indexed_zip(version_path.clone()).await {
+            Ok(backend) => return Ok(Box::new(backend)),
+            Err(error) => {
+                warn!("failed to index ZIP: {error:#}");
+                // Legacy ordinary manifests may reference ZIPs not supported by
+                // the index. Never relax the checks for filesystem companions.
+                if options["installerAsset"].as_bool() == Some(true) {
+                    return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+            }
+        }
     }
 
     let backend =

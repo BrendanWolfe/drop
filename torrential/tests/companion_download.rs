@@ -69,6 +69,14 @@ fn version_response(source: &Path, manifest: &Manifest) -> VersionResponse {
     }
 }
 
+fn library_zip_response(source: &Path, manifest: &Manifest) -> VersionResponse {
+    let mut response = version_response(source, manifest);
+    response.source.as_mut().unwrap().options =
+        serde_json::json!({"baseDir": source.parent().unwrap()}).to_string();
+    response.library_path = source.file_name().unwrap().to_str().unwrap().to_owned();
+    response
+}
+
 async fn index(source: &Path, targets: &[String]) -> Manifest {
     generate_selected_manifest(
         source,
@@ -128,6 +136,10 @@ async fn companion_chunks_are_served_over_http_from_the_original_sources() {
     versions.insert(
         "loose",
         (version_response(&loose, &index(&loose, &names).await), ""),
+    );
+    versions.insert(
+        "full-game-zip",
+        (library_zip_response(&flat, &index(&flat, &[]).await), ""),
     );
     versions.insert(
         "file",

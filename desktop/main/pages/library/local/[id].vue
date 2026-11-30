@@ -240,6 +240,7 @@ import {
   ArrowDownTrayIcon,
 } from "@heroicons/vue/24/solid";
 import type { LocalGame } from "~/types";
+import { useLibraryPageActions } from "~/composables/library-context";
 const route = useRoute();
 const router = useRouter();
 const id = String(route.params.id);
@@ -371,6 +372,21 @@ async function remove() {
     busy.value = false;
   }
 }
+useLibraryPageActions(id, {
+  play: () => {
+    if (ready.value && !isRunning.value && !inQueue.value) return launch();
+  },
+  stop: () => {
+    if (isRunning.value) return action("kill_game", { gameId: id });
+  },
+  options: () => {
+    if (canConfigure.value) editOpen.value = true;
+  },
+  folder: () => action("open_fs", { path: game.value.root }),
+  "remove-local": () => {
+    if (!isRunning.value && !inQueue.value) removeOpen.value = true;
+  },
+});
 </script>
 
 <style scoped>

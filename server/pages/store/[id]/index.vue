@@ -159,7 +159,10 @@
                   v-else
                   class="whitespace-nowrap inline-flex gap-x-4 px-3 py-4 text-sm text-zinc-400"
                 >
-                  <span class="font-semibold text-blue-600">{{
+                  <span v-if="hasVersions">{{
+                    $t("store.sizeUnavailable")
+                  }}</span>
+                  <span v-else class="font-semibold text-blue-600">{{
                     $t("store.commingSoon")
                   }}</span>
                 </td>
@@ -337,7 +340,7 @@ const gameId = route.params.id.toString();
 
 const user = useUser();
 
-const { game, rating, sizes, platforms, emulatorRequirements } =
+const { game, rating, sizes, hasVersions, platforms, emulatorRequirements } =
   await $dropFetch(`/api/v1/games/${gameId}`);
 
 const isClient = isClientRequest();

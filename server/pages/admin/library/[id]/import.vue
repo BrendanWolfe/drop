@@ -370,6 +370,71 @@
               "
               class="mt-1 block w-full rounded-md border-0 bg-zinc-950 px-3 py-2"
           /></label>
+          <div
+            v-if="isCompanionZip(input.path) && input.zipMode === 'folder'"
+            class="space-y-2 rounded-lg bg-zinc-800/60 p-3"
+          >
+            <div>
+              <p class="text-sm font-semibold">
+                Individual copy paths
+                <span class="font-normal text-zinc-400">(optional)</span>
+              </p>
+              <p class="mt-1 text-xs text-zinc-400">
+                Leave this empty to show a single folder path. Add files below
+                if setup asks for them individually. This still downloads the
+                folder only once.
+              </p>
+            </div>
+            <div
+              v-for="(copy, copyIndex) in input.copyPaths"
+              :key="copy.key"
+              class="grid gap-2 sm:grid-cols-[2fr_1fr_auto] sm:items-end"
+            >
+              <label class="block text-sm">
+                File inside ZIP
+                <input
+                  v-model="copy.path"
+                  maxlength="1024"
+                  required
+                  placeholder="game/data.bin"
+                  class="mt-1 block w-full rounded-md border-0 bg-zinc-950 px-3 py-2"
+                />
+              </label>
+              <label class="block text-sm">
+                Player label
+                <input
+                  v-model="copy.name"
+                  maxlength="240"
+                  :placeholder="copy.path.split('/').at(-1) || 'File name'"
+                  class="mt-1 block w-full rounded-md border-0 bg-zinc-950 px-3 py-2"
+                />
+              </label>
+              <button
+                type="button"
+                class="min-h-10 px-2 text-sm text-blue-300 hover:underline"
+                :aria-label="`Remove copy path ${copyIndex + 1}`"
+                @click="input.copyPaths.splice(copyIndex, 1)"
+              >
+                Remove
+              </button>
+            </div>
+            <button
+              type="button"
+              class="min-h-10 rounded-md bg-zinc-900 px-3 text-sm hover:bg-zinc-700 disabled:opacity-50"
+              :disabled="input.copyPaths.length >= 24"
+              @click="addCopyPath(input)"
+            >
+              Add file to copy
+            </button>
+          </div>
+          <p
+            v-if="isCompanionZip(input.path) && input.zipMode === 'file'"
+            class="text-xs text-zinc-400"
+          >
+            Select the same ZIP again to extract other files into the same
+            download. If you select multiple entries, Drop keeps their paths
+            under one folder and uses these names as player labels.
+          </p>
           <button
             type="button"
             class="min-h-10 px-2 text-blue-300 hover:underline"
@@ -409,6 +474,26 @@
           placeholder="bin/Game.exe"
           class="mt-2 block w-full rounded-md border-0 bg-zinc-950 px-3 py-2 text-zinc-100"
         />
+      </label>
+      <label
+        v-if="installerFlow"
+        class="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl bg-zinc-800 p-4 text-sm"
+      >
+        <input
+          v-model="autoDeleteCompanions"
+          type="checkbox"
+          class="mt-0.5 size-4 shrink-0 rounded border-zinc-500 bg-zinc-900 text-blue-500 focus:ring-blue-400"
+        />
+        <span>
+          <span class="block font-medium text-zinc-100">{{
+            $t("library.admin.import.version.installer.autoDeleteCompanions")
+          }}</span>
+          <span class="mt-1 block text-xs text-zinc-400">{{
+            $t(
+              "library.admin.import.version.installer.autoDeleteCompanionsHelp",
+            )
+          }}</span>
+        </span>
       </label>
       <!-- launch executables -->
       <div
@@ -636,6 +721,7 @@ const versionGuesses = ref<Array<VersionGuess>>();
 const buildInstallerPackage = ref(false);
 const locateAfterSetup = ref(isEmulated);
 const installerLaunchPath = ref("");
+const autoDeleteCompanions = ref(false);
 const installerLibraryInputs = ref<
   (LibraryInput & { gameName: string; versionName: string })[]
 >([]);
@@ -659,9 +745,11 @@ const installerFlow = computed(
     versionSettings.value.onlySetup &&
     (isEmulated || locateAfterSetup.value || installerPackage.value),
 );
-const filesystemInputs = ref<Array<FilesystemCompanionDraft & { key: number }>>(
-  [],
-);
+type FilesystemInput = FilesystemCompanionDraft & {
+  key: number;
+  copyPaths: { key: number; path: string; name: string }[];
+};
+const filesystemInputs = ref<FilesystemInput[]>([]);
 let nextInputKey = 0;
 function addFilesystemInput() {
   filesystemInputs.value.push({
@@ -670,8 +758,12 @@ function addFilesystemInput() {
     name: "",
     archiveEntry: "",
     zipMode: "folder",
+    copyPaths: [],
     key: nextInputKey++,
   });
+}
+function addCopyPath(input: FilesystemInput) {
+  input.copyPaths.push({ key: nextInputKey++, path: "", name: "" });
 }
 function defaultInputName(input: LibraryInput & { gameName: string }) {
   return input.path.split("/").at(-1) || input.gameName;
@@ -692,6 +784,7 @@ async function updateCurrentlySelectedVersion(value: number) {
   filesystemInputs.value = [];
   installerLibraryInputs.value = [];
   installerLaunchPath.value = "";
+  autoDeleteCompanions.value = false;
   const version = versions[currentlySelectedVersion.value];
   try {
     const results = await $dropFetch(`/api/v1/admin/import/version/preload`, {
@@ -737,6 +830,7 @@ async function startImport() {
               delta: false,
               installerFlow: {
                 launchPath: installerLaunchPath.value,
+                autoDeleteCompanions: autoDeleteCompanions.value,
                 libraryInputs: installerLibraryInputs.value.map(
                   ({ gameId, versionId, kind, path, name, gameName }) => ({
                     gameId,
@@ -786,6 +880,11 @@ async function startImport() {
     router.push(`/admin/task/${taskId.taskId}`);
   } catch (error) {
     if (error instanceof FetchError) {
+      const existing = error.data?.data?.taskId;
+      if (error.statusCode === 409 && typeof existing === "string") {
+        await router.push(`/admin/task/${existing}`);
+        return;
+      }
       importError.value = error.data?.message ?? t("errors.unknown");
     } else {
       importError.value = (error as string)?.toString();

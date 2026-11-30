@@ -134,13 +134,13 @@
                   active
                     ? 'bg-zinc-800 text-zinc-100 outline-none'
                     : 'text-zinc-400',
-                  'w-full inline-flex px-4 py-2 text-sm justify-between',
+                  'w-full min-h-10 px-4 py-2 text-left text-sm inline-flex items-center justify-between gap-x-2',
                 ]"
               >
                 {{
                   installerPackage ? "Remove installer download" : "Uninstall"
                 }}
-                <TrashIcon class="size-5" />
+                <TrashIcon class="size-5 shrink-0" aria-hidden="true" />
               </button>
             </MenuItem>
             <MenuItem v-if="showVerify !== false" v-slot="{ active }">

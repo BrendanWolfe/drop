@@ -25,16 +25,23 @@ export const parseStatus = (status: RawGameStatus): GameStatus => {
   throw new Error("No game status: " + JSON.stringify(status));
 };
 
-export const useGame = async (gameId: string) => {
-  if (!gameRegistry[gameId]) {
+export const useGame = async (gameId: string, refreshMetadata = false) => {
+  if (!gameRegistry[gameId] || refreshMetadata) {
     const data: {
       game: Game;
       status: RawGameStatus;
       version?: GameVersion | null;
     } = await invoke("fetch_game", {
       gameId,
+      refreshMetadata,
     });
-    gameRegistry[gameId] = { game: data.game, version: ref(data.version) };
+    const existing = gameRegistry[gameId];
+    if (existing) {
+      Object.assign(existing.game, data.game);
+      if (data.version) existing.version.value = data.version;
+    } else {
+      gameRegistry[gameId] = { game: data.game, version: ref(data.version) };
+    }
     if (!gameStatusRegistry[gameId]) {
       gameStatusRegistry[gameId] = ref(parseStatus(data.status));
 
@@ -76,6 +83,7 @@ export type VersionOption = {
   installedPlatform?: string | null;
   installerPackage?: boolean;
   locateAfterSetup?: boolean;
+  installerLaunchPath?: string;
   runtime: "native" | "proton";
   protonSetupRequired: boolean;
   size: {

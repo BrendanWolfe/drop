@@ -4,6 +4,7 @@ export type FilesystemCompanionDraft = {
   name: string;
   archiveEntry: string;
   zipMode: "keep" | "file" | "folder";
+  copyPaths?: { path: string; name: string }[];
 };
 
 export function isCompanionZip(path: string) {
@@ -35,5 +36,21 @@ export function filesystemCompanionSelection(draft: FilesystemCompanionDraft) {
       ? filename.replace(/\.zip$/iu, "")
       : filename);
   if (keepZip && name && !/\.zip$/iu.test(name)) name += ".zip";
-  return { path, kind, name, archiveEntry: archiveEntry || undefined };
+  const copyPaths =
+    zip && draft.zipMode === "folder"
+      ? draft.copyPaths?.map((entry) => {
+          const path = entry.path.trim();
+          return {
+            path,
+            name: entry.name.trim() || path.split("/").at(-1) || "",
+          };
+        })
+      : undefined;
+  return {
+    path,
+    kind,
+    name,
+    archiveEntry: archiveEntry || undefined,
+    ...(copyPaths?.length ? { copyPaths } : {}),
+  };
 }

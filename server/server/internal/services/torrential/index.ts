@@ -61,6 +61,7 @@ export class TorrentialService extends Service<unknown> {
   private socket: Socket | undefined;
   private readbuf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   private readingQueue = false;
+  private disconnectListeners = new Set<() => void>();
 
   private queryProcessors: Map<
     DropBoundType,
@@ -139,8 +140,16 @@ export class TorrentialService extends Service<unknown> {
   }
 
   private setupRead() {
-    if (!this.socket) return;
-    this.socket.on("data", (data) => {
+    const socket = this.socket;
+    if (!socket) return;
+    socket.once("close", () => {
+      if (this.socket !== socket) return;
+      this.socket = undefined;
+      this.readbuf = Buffer.alloc(0);
+      for (const listener of this.disconnectListeners) listener();
+      this.disconnectListeners.clear();
+    });
+    socket.on("data", (data) => {
       this.readbuf = Buffer.concat([this.readbuf, data]);
       if (!this.readingQueue) {
         this.readingQueue = true;
@@ -149,6 +158,11 @@ export class TorrentialService extends Service<unknown> {
         });
       }
     });
+  }
+
+  onDisconnect(listener: () => void) {
+    this.disconnectListeners.add(listener);
+    return () => this.disconnectListeners.delete(listener);
   }
 
   async writeMessage<T extends Message>(

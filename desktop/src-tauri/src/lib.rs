@@ -255,6 +255,7 @@ pub fn run() {
             update_proxy_auth,
             // Library
             fetch_library,
+            collections::set_library_membership,
             fetch_game,
             emulators::fetch_installed_emulators,
             emulators::open_emulator,

@@ -55,7 +55,7 @@ pub async fn download_game(
             ));
         }
         // Cache metadata for automatically installed dependencies as well as games.
-        let game = crate::games::fetch_game(game_id.clone(), state.clone()).await?;
+        let game = crate::games::fetch_game(game_id.clone(), state.clone(), None).await?;
         let location_kind = if game.game.game_type == "Emulator" {
             InstallLocationKind::Emulator
         } else {
@@ -434,7 +434,7 @@ async fn queue_companion_source(
     utils::app_emit!(app, "update_library", ());
     let game = tokio::time::timeout(
         COMPANION_SUBMIT_TIMEOUT,
-        crate::games::fetch_game(id.clone(), state.clone()),
+        crate::games::fetch_game(id.clone(), state.clone(), None),
     )
     .await
     .map_err(|_| "Timed out loading the source game.")?

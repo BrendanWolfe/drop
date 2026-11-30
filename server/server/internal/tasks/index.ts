@@ -81,8 +81,13 @@ class TaskHandler {
     const task: Task = { ...iTask, id: crypto.randomUUID() };
     if (this.hasTaskID(task.id))
       throw new Error("Task with ID already exists.");
-    if (task.key && this.hasTaskKey(task.key))
-      throw new Error("Task with key already exists");
+    const existingTaskId = task.key && this.taskIdForKey(task.key);
+    if (existingTaskId)
+      throw createError({
+        statusCode: 409,
+        message: "This import or task is already running.",
+        data: { taskId: existingTaskId },
+      });
 
     let updateCollectTimeout: NodeJS.Timeout | undefined;
     let updateCollectResolves: Array<(value: unknown) => void> = [];
@@ -112,33 +117,41 @@ class TaskHandler {
           return;
         }
         updateCollectTimeout = setTimeout(() => {
-          const taskEntry = this.taskPool.get(task.id);
-          if (!taskEntry) return;
-
-          const taskMessage: TaskMessage = {
-            id: task.id,
-            name: task.name,
-            success: taskEntry.success,
-            progress: taskEntry.progress,
-            error: taskEntry.error,
-            log: taskEntry.log.slice(logOffset),
-            reset,
-            actions: taskEntry.actions,
-          };
-          logOffset = taskEntry.log.length;
-
-          for (const clientId of taskEntry.clients.keys()) {
-            const client = this.clientRegistry.get(clientId);
-            if (!client) continue;
-            client.send(JSON.stringify(taskMessage));
-          }
           updateCollectTimeout = undefined;
-
-          for (const resolve of updateCollectResolves) {
-            resolve(undefined);
-          }
-          r(undefined);
+          const resolves = updateCollectResolves;
           updateCollectResolves = [];
+          try {
+            const taskEntry = this.taskPool.get(task.id);
+            if (!taskEntry) return;
+
+            const taskMessage: TaskMessage = {
+              id: task.id,
+              name: task.name,
+              success: taskEntry.success,
+              progress: taskEntry.progress,
+              error: taskEntry.error,
+              log: taskEntry.log.slice(logOffset),
+              reset,
+              actions: taskEntry.actions,
+            };
+            logOffset = taskEntry.log.length;
+
+            for (const clientId of taskEntry.clients.keys()) {
+              const client = this.clientRegistry.get(clientId);
+              if (!client) continue;
+              try {
+                client.send(JSON.stringify(taskMessage));
+              } catch (error) {
+                logger.warn(
+                  { error, taskId: task.id },
+                  "Could not send task update",
+                );
+              }
+            }
+          } finally {
+            for (const resolve of resolves) resolve(undefined);
+            r(undefined);
+          }
         }, 100);
       });
 
@@ -215,8 +228,6 @@ class TaskHandler {
       actions: task.initialActions ?? [],
     });
 
-    await updateAllClients(true);
-
     const taskFunc = async () => {
       const taskEntry = this.taskPool.get(task.id);
       if (!taskEntry) throw new Error("No task entry");
@@ -226,13 +237,14 @@ class TaskHandler {
       };
 
       try {
+        await updateAllClients(true);
         await task.run({ progress, logger: taskLogger, addAction });
         taskEntry.success = true;
       } catch (error: unknown) {
         taskEntry.success = false;
         taskEntry.error = {
           title: "An error occurred",
-          description: (error as string).toString(),
+          description: String(error),
         };
       }
 
@@ -265,11 +277,14 @@ class TaskHandler {
           },
         });
       }
-      this.taskPool.delete(task.id);
     };
 
-    const fnPromise = taskFunc();
+    const fnPromise = taskFunc().finally(() => this.taskPool.delete(task.id));
     if (parentTask) await fnPromise;
+    else
+      void fnPromise.catch((error) => {
+        logger.error({ error, taskId: task.id }, "Could not finalize task");
+      });
 
     return task.id;
   }
@@ -369,9 +384,11 @@ class TaskHandler {
   }
 
   hasTaskKey(key: string) {
-    return (
-      this.taskPool.values().find((v) => v.key && v.key == key) != undefined
-    );
+    return this.taskIdForKey(key) !== undefined;
+  }
+
+  taskIdForKey(key: string) {
+    return this.taskPool.entries().find(([, task]) => task.key === key)?.[0];
   }
 
   dailyTasks() {

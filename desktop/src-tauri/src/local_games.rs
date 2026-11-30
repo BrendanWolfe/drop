@@ -200,6 +200,14 @@ pub struct InstallerCompanionFile {
     queued: bool,
     folder_path: Option<String>,
     shared: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    copy_paths: Vec<InstallerCompanionCopyPath>,
+}
+
+#[derive(serde::Serialize)]
+struct InstallerCompanionCopyPath {
+    name: String,
+    path: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -500,24 +508,40 @@ pub async fn fetch_installer_companion_files(
             queued: false,
             folder_path: native_folder(&path),
             shared: false,
+            copy_paths: vec![],
         })
         .collect();
         for asset in &version.installer_assets {
             let queued = queued_assets.contains(&asset.id);
-            let path = if queued {
+            let ready = if queued {
                 None
             } else {
-                games::downloads::installer_files::ready_asset(&root, &id, asset)
+                games::downloads::installer_files::ready_asset_copy_paths(&root, &id, asset)
             };
+            let path = ready.as_ref().map(|(path, _)| path.as_path());
+            let copy_paths = asset
+                .copy_paths
+                .iter()
+                .enumerate()
+                .map(|(index, copy)| {
+                    let path = ready
+                        .as_ref()
+                        .and_then(|(_, paths)| paths.get(index))
+                        .and_then(Option::as_deref);
+                    InstallerCompanionCopyPath {
+                        name: copy.name.clone(),
+                        path: path.map(|path| installer_picker_path(path, &id, platform)),
+                    }
+                })
+                .collect();
             files.push(InstallerCompanionFile {
                 name: asset.name.clone(),
-                path: path
-                    .as_deref()
-                    .map(|path| installer_picker_path(path, &id, platform)),
+                path: path.map(|path| installer_picker_path(path, &id, platform)),
                 asset_id: Some(asset.id.clone()),
                 queued,
-                folder_path: path.as_deref().and_then(native_folder),
+                folder_path: path.and_then(native_folder),
                 shared: asset.filesystem_key.is_some(),
+                copy_paths,
             });
         }
         Ok(files)
@@ -643,10 +667,13 @@ mod installer_path_tests {
 }
 
 #[tauri::command]
-pub fn fetch_installer_location(id: String) -> Option<InstallerLocation> {
-    let db = borrow_db_checked();
+pub fn fetch_installer_location(id: String, app: AppHandle) -> Option<InstallerLocation> {
+    let mut db = borrow_db_mut_checked();
     let (meta, _) = installed_package(&db, &id).ok()?;
-    process::resolution::located_installer_game(&db, &meta)
+    let location = process::resolution::ensure_installer_location(&mut db, &meta)?;
+    drop(db);
+    games::downloads::installer_cleanup::schedule(app, meta);
+    Some(location)
 }
 
 #[tauri::command]
@@ -695,6 +722,7 @@ pub fn save_installer_location(
     id: String,
     root: PathBuf,
     launcher: PathBuf,
+    app: AppHandle,
 ) -> Result<InstallerLocation, String> {
     let mut db = borrow_db_mut_checked();
     let (meta, package) = installed_package(&db, &id)?;
@@ -719,6 +747,8 @@ pub fn save_installer_location(
     db.applications
         .installer_locations
         .insert(id, location.clone());
+    drop(db);
+    games::downloads::installer_cleanup::schedule(app, meta);
     Ok(location)
 }
 

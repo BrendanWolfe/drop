@@ -7,7 +7,6 @@ use remote::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -51,11 +50,9 @@ pub fn start(app: &AppHandle) {
             let changed = snapshot.queue.as_ref().is_none_or(|previous| {
                 previous.status != queue.status
                     || previous.queue.len() != queue.queue.len()
-                    || previous
-                        .queue
-                        .iter()
-                        .zip(&queue.queue)
-                        .any(|(a, b)| a.meta != b.meta || a.status != b.status)
+                    || previous.queue.iter().zip(&queue.queue).any(|(a, b)| {
+                        a.meta != b.meta || a.session_id != b.session_id || a.status != b.status
+                    })
             });
             if changed {
                 snapshot.speed = 0;
@@ -78,7 +75,6 @@ pub fn start(app: &AppHandle) {
         let client = get_client_async_for(PROXY_AUTH.clone()); // Does not affect online/offline status.
         let reporter_id = uuid::Uuid::new_v4().to_string();
         let mut sequence = 0;
-        let mut sessions = HashMap::<String, String>::new();
         let mut had_downloads = false;
         let mut empty_since: Option<Instant> = None;
         let mut unsupported_until = Instant::now();
@@ -97,19 +93,17 @@ pub fn start(app: &AppHandle) {
                 let Some(queue) = &snapshot.queue else {
                     continue;
                 };
-                let server_items = queue
+                queue
                     .queue
                     .iter()
-                    .filter(|item| {
-                        item.meta.download_type != database::DownloadType::InstallerAsset
-                            && !db.applications.local_games.contains_key(&item.meta.id)
+                    .filter_map(|item| {
+                        if db.applications.local_games.contains_key(&item.meta.id) {
+                            return None;
+                        }
+                        Some((item, item.session_id.as_ref()?))
                     })
-                    .collect::<Vec<_>>();
-                sessions.retain(|id, _| server_items.iter().any(|item| &item.meta.id == id));
-                server_items
-                    .iter()
                     .take(100)
-                    .map(|item| {
+                    .map(|(item, session_id)| {
                         use download_manager::download_manager_frontend::{
                             DownloadManagerStatus, DownloadStatus,
                         };
@@ -120,10 +114,7 @@ pub fn start(app: &AppHandle) {
                             _ => "Queued",
                         };
                         DownloadReport {
-                            session_id: sessions
-                                .entry(item.meta.id.clone())
-                                .or_insert_with(|| uuid::Uuid::new_v4().to_string())
-                                .clone(),
+                            session_id: session_id.clone(),
                             game_id: item.meta.id.clone(),
                             version_id: item.meta.version.clone(),
                             state,

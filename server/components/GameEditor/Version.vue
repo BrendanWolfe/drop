@@ -154,6 +154,29 @@
                       "
                     >
                       Locate game after setup
+                      <label
+                        class="mt-1 flex min-h-10 cursor-pointer items-center gap-2 whitespace-normal text-xs text-zinc-300"
+                      >
+                        <input
+                          type="checkbox"
+                          :checked="version.autoDeleteInstallerCompanions"
+                          :disabled="cleanupSaving.has(version.versionId)"
+                          class="size-4 shrink-0 rounded border-zinc-500 bg-zinc-900 text-blue-500 focus:ring-blue-400 disabled:opacity-50"
+                          @change="setCompanionCleanup(version, $event)"
+                        />
+                        <span
+                          :title="
+                            $t(
+                              'library.admin.import.version.installer.autoDeleteCompanionsHelp',
+                            )
+                          "
+                          >{{
+                            $t(
+                              "library.admin.import.version.installer.autoDeleteCompanions",
+                            )
+                          }}</span
+                        >
+                      </label>
                     </div>
                     <div v-else-if="version.onlySetup">
                       {{ $t("library.admin.version.setupOnly") }}
@@ -288,6 +311,39 @@ function libraryCompanions(version: VersionType) {
     : [];
 }
 const editingEmulators = ref<VersionType>();
+const cleanupSaving = reactive(new Set<string>());
+
+async function setCompanionCleanup(version: VersionType, event: Event) {
+  const checkbox = event.currentTarget as HTMLInputElement;
+  const enabled = checkbox.checked;
+  checkbox.checked = version.autoDeleteInstallerCompanions;
+  if (cleanupSaving.has(version.versionId)) return;
+  cleanupSaving.add(version.versionId);
+  try {
+    const policy = await $dropFetch(
+      "/api/v1/admin/game/:id/versions/:versionid/companion-cleanup",
+      {
+        method: "PATCH",
+        params: { id: game.value.id, versionid: version.versionId },
+        body: { enabled },
+      },
+    );
+    version.autoDeleteInstallerCompanions = policy.enabled;
+  } catch {
+    createModal(
+      ModalType.Notification,
+      {
+        title: t("library.admin.import.version.installer.autoDeleteCompanions"),
+        description: t(
+          "library.admin.import.version.installer.autoDeleteCompanionsError",
+        ),
+      },
+      (_, close) => close(),
+    );
+  } finally {
+    cleanupSaving.delete(version.versionId);
+  }
+}
 
 async function updateVersionOrder() {
   try {

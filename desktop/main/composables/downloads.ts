@@ -15,6 +15,7 @@ export type QueueState = {
     label?: string;
     dl_current: number;
     dl_max: number;
+    dl_eta_seconds?: number;
     disk_progress: number | null;
     disk_current: number;
     disk_max: number;

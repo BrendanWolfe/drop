@@ -29,10 +29,35 @@
         </template>
       </NuxtErrorBoundary>
     </div>
+    <LibraryMembershipDialog
+      v-if="membership"
+      :key="membership.game.id"
+      :game="membership.game"
+      :confirm-removal="membership.confirmRemoval"
+      @close="membership = undefined"
+    />
   </div>
 </template>
 
-<script setup lang="ts"></script>
+<script setup lang="ts">
+import {
+  libraryContextKey,
+  type LibrarySnapshot,
+} from "~/composables/library-context";
+import type { Game } from "~/types";
+import type { LibraryAction } from "~/utils/library-actions";
+
+const snapshot = ref<LibrarySnapshot>();
+const request = ref<{ gameId: string; path: string; action: LibraryAction }>();
+const membership = ref<{ game: Game; confirmRemoval: boolean }>();
+provide(libraryContextKey, {
+  snapshot,
+  request,
+  manage: (game, confirmRemoval = false) => {
+    membership.value = { game, confirmRemoval };
+  },
+});
+</script>
 
 <style scoped>
 .list-move,

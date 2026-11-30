@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { resolveFilesystemCompanion } from "./installer-filesystem.ts";
+import {
+  resolveFilesystemCompanion,
+  resolveFilesystemCompanions,
+} from "./installer-filesystem.ts";
 import {
   companionFileLimit,
   installerAssetDownload,
@@ -226,4 +229,164 @@ test("a 29,149-file companion fits the default limit and reports a configured lo
     /29149 files; the server limit is 20000/,
   );
   assert.throws(() => companionFileLimit("0"), /positive integer/);
+});
+
+test("adding individual copy paths to an extracted folder preserves its payload and reuse key", async (t) => {
+  const temp = await mkdtemp(path.join(tmpdir(), "drop-zip-copy-paths-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const archive = path.join(temp, "Game.zip");
+  await writeFile(archive, "ZIP handled by depot fixture");
+  const files = [
+    "./game/code/data.bin",
+    "game/meta/info.bin",
+    "game/unrelated.bin",
+    "outside.bin",
+  ];
+  const folder = {
+    path: archive,
+    name: "Game",
+    kind: "folder",
+    archiveEntry: "game",
+  } as const;
+  const list = async () => files;
+  const [legacy] = await resolveFilesystemCompanions(
+    [folder],
+    [temp],
+    [],
+    list,
+  );
+  assert.deepEqual(legacy?.copyPaths, []);
+  const [aliased] = await resolveFilesystemCompanions(
+    [
+      {
+        ...folder,
+        copyPaths: [
+          { name: "Game data", path: "game/code/data.bin" },
+          { name: "Game metadata", path: "game/meta/info.bin" },
+        ],
+      },
+    ],
+    [temp],
+    [],
+    list,
+  );
+  assert.equal(aliased?.key, legacy?.key);
+  assert.deepEqual(aliased?.targets, legacy?.targets);
+  assert.equal(aliased?.name, legacy?.name);
+  assert.deepEqual(aliased?.copyPaths, [
+    { name: "Game data", path: "code/data.bin", kind: "file" },
+    { name: "Game metadata", path: "meta/info.bin", kind: "file" },
+  ]);
+  for (const candidate of [
+    "outside.bin",
+    "../escape",
+    "game/meta",
+    "game/missing.bin",
+  ]) {
+    await assert.rejects(
+      resolveFilesystemCompanions(
+        [{ ...folder, copyPaths: [{ name: "Invalid path", path: candidate }] }],
+        [temp],
+        [],
+        list,
+      ),
+      /not a file in the selected ZIP folder/,
+    );
+  }
+});
+
+test("same ZIP selections produce one manifest input and keep unchanged ZIP delivery independent", async (t) => {
+  const temp = await mkdtemp(path.join(tmpdir(), "drop-zip-group-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const archive = path.join(temp, "Game.zip");
+  await writeFile(archive, "ZIP handled by depot fixture");
+  let listings = 0;
+  const list = async (source: string) => {
+    assert.equal(source, archive);
+    listings++;
+    return ["game/data.bin", "game/info.bin", "unrelated.bin"];
+  };
+  const first = {
+    path: archive,
+    name: "Game data",
+    kind: "file",
+    archiveEntry: "game/data.bin",
+  } as const;
+  const second = { ...first, name: "Game info", archiveEntry: "game/info.bin" };
+  const unchanged = {
+    path: archive,
+    name: "Original.zip",
+    kind: "file",
+  } as const;
+  const assets = await resolveFilesystemCompanions(
+    [first, second, unchanged],
+    [temp],
+    [],
+    list,
+  );
+  assert.equal(listings, 1);
+  assert.equal(assets.length, 2);
+  const [group, raw] = assets;
+  assert.equal(group!.backend, archive);
+  assert.deepEqual(group!.targets, ["game/data.bin", "game/info.bin"]);
+  assert.deepEqual(
+    group!.copyPaths.map(({ path }) => path),
+    group!.targets,
+  );
+  assert.equal(raw!.backend, temp);
+  assert.deepEqual(raw!.targets, ["Game.zip"]);
+  const [reordered] = await resolveFilesystemCompanions(
+    [second, { ...first, name: "New label" }],
+    [temp],
+    [],
+    list,
+  );
+  assert.equal(reordered?.key, group!.key);
+
+  const folder = {
+    path: archive,
+    name: "Folder",
+    kind: "folder",
+    archiveEntry: "game",
+  } as const;
+  const [base] = await resolveFilesystemCompanions([folder], [temp], [], list);
+  const [overlap] = await resolveFilesystemCompanions(
+    [first, folder, second],
+    [temp],
+    [],
+    list,
+  );
+  assert.equal(overlap?.key, base?.key);
+  assert.deepEqual(overlap?.targets, base?.targets);
+  assert.deepEqual(overlap?.copyPaths, [
+    { path: "data.bin", name: "Game data", kind: "file" },
+    { path: "", name: "Folder", kind: "folder" },
+    { path: "info.bin", name: "Game info", kind: "file" },
+  ]);
+});
+
+test("the admin form sends file labels only for opt-in ZIP folder copy paths", () => {
+  const draft = {
+    path: "/companions/Game.zip",
+    kind: "folder",
+    name: "",
+    archiveEntry: "game",
+    zipMode: "folder",
+    copyPaths: [{ path: " game/data.bin ", name: " " }],
+  } as const;
+  const input = filesystemCompanionSelection({
+    ...draft,
+    copyPaths: [...draft.copyPaths],
+  });
+  assert.deepEqual(input.copyPaths, [
+    { path: "game/data.bin", name: "data.bin" },
+  ]);
+  assert.equal(
+    filesystemCompanionSelection({
+      ...draft,
+      copyPaths: [...draft.copyPaths],
+      zipMode: "keep",
+    }).copyPaths,
+    undefined,
+  );
 });

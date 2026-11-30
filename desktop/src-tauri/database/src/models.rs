@@ -27,6 +27,7 @@ pub mod data {
     pub type InstallerLocation = v1::InstallerLocation;
     pub type InstallerLibraryInput = v1::InstallerLibraryInput;
     pub type InstallerAsset = v1::InstallerAsset;
+    pub type InstallerAssetCopyPath = v1::InstallerAssetCopyPath;
     pub type InstallerLibraryInputKind = v1::InstallerLibraryInputKind;
     pub type ArchiveInstall = v1::ArchiveInstall;
     pub type ArchiveState = v1::ArchiveState;
@@ -170,7 +171,16 @@ pub mod data {
             pub name: String,
              pub target_path: String,
              #[serde(default)]
-             pub filesystem_key: Option<String>,
+              pub filesystem_key: Option<String>,
+              #[serde(default, skip_serializing_if = "Vec::is_empty")]
+              pub copy_paths: Vec<InstallerAssetCopyPath>,
+         }
+
+        #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+        pub struct InstallerAssetCopyPath {
+            pub name: String,
+            pub path: String,
+            pub kind: InstallerLibraryInputKind,
         }
 
         #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

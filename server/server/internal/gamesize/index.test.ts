@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mock, test } from "node:test";
+import type { LibraryInput } from "../library/installer-input-paths.ts";
+import type { DropletManifest } from "../library/manifest/utils.ts";
 
 const moduleMock = (
   mock as unknown as {
@@ -25,14 +27,35 @@ moduleMock(new URL("../cache/index.ts", import.meta.url).href, {
   },
 });
 
-type Version = { delta: boolean; dropletManifest: string };
+type Version = {
+  delta: boolean;
+  dropletManifest: string;
+  installerLibraryInputs?: LibraryInput[];
+  installerAssets?: {
+    id: string;
+    filesystemKey: string | null;
+    targetPath: string;
+    manifest: string;
+  }[];
+  fileList?: string[];
+  companionArchiveManifest?: string;
+};
 let version: Version | null;
-const findUnique = mock.fn(async (_query: unknown) => version);
+const sources = new Map<string, Version>();
+const findUnique = mock.fn(
+  async (query: { where: { versionId: string; gameId?: string } }) =>
+    query.where.gameId ? (sources.get(query.where.versionId) ?? null) : version,
+);
 moduleMock(new URL("../db/database.ts", import.meta.url).href, {
   defaultExport: { gameVersion: { findUnique } },
 });
 
-let manifestDetails = { installSize: 150, downloadSize: 200 };
+let manifestDetails: {
+  installSize: number;
+  downloadSize: number;
+  manifests?: Record<string, DropletManifest>;
+  fileList?: Record<string, string>;
+} = { installSize: 150, downloadSize: 200 };
 const createDownloadManifestDetails = mock.fn(
   async (_versionId: string, _previousId?: string) => manifestDetails,
 );
@@ -45,6 +68,7 @@ const { default: gameSizeManager } = await import("./index.ts");
 function reset(size = 123) {
   cache.clear();
   findUnique.mock.resetCalls();
+  sources.clear();
   createDownloadManifestDetails.mock.resetCalls();
   // No chunks are needed: size reads must not enumerate the manifest's files.
   version = { delta: false, dropletManifest: JSON.stringify({ size }) };
@@ -146,4 +170,116 @@ test("game detail queries omit the unused per-file data", () => {
     source,
     /omit:\s*\{\s*dropletManifest: true,\s*fileList: true,\s*negativeFileList: true,\s*\}/,
   );
+});
+
+function fixtureManifest(): DropletManifest {
+  const file = (filename: string, length: number) => ({
+    filename,
+    length,
+    start: 0,
+    permissions: 0,
+  });
+  return {
+    version: "2",
+    key: [],
+    size: 400,
+    chunks: {
+      shared: {
+        iv: [],
+        checksum: "",
+        files: [
+          file("./game/main.bin", 100),
+          file("game/metadata.bin", 20),
+          file("unselected.bin", 80),
+        ],
+      },
+      unused: { iv: [], checksum: "", files: [file("unrelated.bin", 200)] },
+    },
+  };
+}
+
+test("store totals count the installer, a shared asset once, and only pinned files and required chunks", async () => {
+  reset();
+  version!.dropletManifest = JSON.stringify({
+    version: "archive-v1",
+    size: 40,
+    archive: { install_size: 60 },
+  });
+  const asset = {
+    id: "asset-1",
+    filesystemKey: "group",
+    targetPath: "Game",
+    manifest: JSON.stringify({ size: 500 }),
+  };
+  version!.installerAssets = [asset, { ...asset, id: "asset-2" }];
+  version!.installerLibraryInputs = [
+    { gameId: "game", versionId: "pin", kind: "folder", path: "game" },
+    {
+      gameId: "game",
+      versionId: "pin",
+      kind: "file",
+      path: "game/metadata.bin",
+    },
+  ];
+  sources.set("pin", {
+    delta: false,
+    dropletManifest: "unused",
+    fileList: [".drop-archive"],
+    companionArchiveManifest: JSON.stringify(fixtureManifest()),
+  });
+  assert.deepEqual(
+    await gameSizeManager.getStoreVersionSize("installer", true),
+    {
+      versionId: "installer",
+      installSize: 680,
+      downloadSize: 740,
+    },
+  );
+  assert.deepEqual(await gameSizeManager.getVersionSize("installer"), {
+    versionId: "installer",
+    installSize: 60,
+    downloadSize: 40,
+  });
+  assert.equal(createDownloadManifestDetails.mock.callCount(), 0);
+});
+
+test("store sizes use the pinned manifest's effective files and don't index missing archives", async () => {
+  reset();
+  version!.installerAssets = [];
+  version!.installerLibraryInputs = [
+    {
+      gameId: "game",
+      versionId: "pin",
+      kind: "file",
+      path: "game/metadata.bin",
+    },
+  ];
+  sources.set("pin", {
+    delta: true,
+    dropletManifest: "unused",
+    fileList: ["game/metadata.bin"],
+  });
+  manifestDetails = {
+    ...manifestDetails,
+    manifests: { pin: fixtureManifest() },
+    fileList: { "game/metadata.bin": "pin" },
+  };
+  assert.deepEqual(
+    await gameSizeManager.getStoreVersionSize("delta-companion", true),
+    {
+      versionId: "delta-companion",
+      installSize: 143,
+      downloadSize: 323,
+    },
+  );
+  sources.set("pin", {
+    delta: false,
+    dropletManifest: "unused",
+    fileList: [".drop-archive"],
+  });
+  assert.equal(
+    await gameSizeManager.getStoreVersionSize("missing-index", true),
+    null,
+  );
+  assert.equal(createDownloadManifestDetails.mock.callCount(), 1);
 });

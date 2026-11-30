@@ -30,7 +30,7 @@ import { companionArchiveManifest } from "./manifest/companion-archive";
 import {
   companionName,
   configuredCompanionRoots,
-  resolveFilesystemCompanion,
+  resolveFilesystemCompanions,
 } from "./installer-filesystem";
 import {
   installerAssetPrefix,
@@ -715,12 +715,12 @@ class LibraryManager {
       if (!filesystemInputs.length) return [];
       const roots = configuredCompanionRoots();
       const libraries = await this.companionLibraryRoots();
-      return Promise.all(
-        filesystemInputs.map((input) =>
-          resolveFilesystemCompanion(input, roots, libraries, (source) =>
-            dropletInterface.listFiles(source, true),
-          ),
-        ),
+      return resolveFilesystemCompanions(
+        filesystemInputs,
+        roots,
+        libraries,
+        (source) => dropletInterface.listFiles(source, true),
+        (flow?.libraryInputs ?? []).map(({ name }) => companionName(name)),
       );
     };
     if (locateAfterSetup) {
@@ -728,24 +728,12 @@ class LibraryManager {
         installerLaunchPath = normalizeInstallerLaunchPath(
           flow?.launchPath ?? installer?.launchPath ?? "",
         );
-        const files = await resolveFilesystemInputs();
-        if (
-          new Set(
-            files.map(({ source, kind, archiveEntry }) =>
-              JSON.stringify([source, kind, archiveEntry]),
-            ),
-          ).size !== files.length ||
-          new Set(
-            [
-              ...files.map(({ name }) => name),
-              ...(flow?.libraryInputs ?? []).map(({ name }) =>
-                companionName(name),
-              ),
-            ].map((name) => name.toLowerCase()),
-          ).size !==
-            files.length + (flow?.libraryInputs.length ?? 0)
-        )
-          throw new Error("Choose distinct companion sources and names.");
+        const names = (flow?.libraryInputs ?? []).map(({ name }) =>
+          companionName(name).toLowerCase(),
+        );
+        if (new Set(names).size !== names.length)
+          throw new Error("Choose distinct companion names.");
+        await resolveFilesystemInputs();
       } catch (cause) {
         throw createError({
           statusCode: 400,
@@ -836,9 +824,14 @@ class LibraryManager {
                   );
                 fileList = [".drop-archive"];
               } else {
-                fileList = await library.versionReaddir(
-                  game.libraryPath,
-                  versionPath,
+                // The manifest already describes every downloadable file;
+                // don't enumerate a network archive a second time.
+                fileList = Array.from(
+                  new Set(
+                    Object.values(castManifest(manifest).chunks).flatMap(
+                      (chunk) => chunk.files.map((file) => file.filename),
+                    ),
+                  ),
                 );
               }
               logger.info("Created manifest successfully!");
@@ -875,6 +868,7 @@ class LibraryManager {
                 filesystemKind: asset.kind,
                 filesystemKey: asset.key,
                 filesystemEntry: asset.archiveEntry,
+                copyPaths: asset.copyPaths.length ? asset.copyPaths : undefined,
                 manifest: raw,
               });
             }
@@ -929,6 +923,10 @@ class LibraryManager {
                   onlySetup: metadata.onlySetup,
                   locateAfterSetup:
                     !!flow || setups.some(({ emulatorId }) => !!emulatorId),
+                  autoDeleteInstallerCompanions:
+                    flow?.autoDeleteCompanions ??
+                    installer?.autoDeleteCompanions ??
+                    false,
                   installerBundleId,
                   installerLibraryInputs,
                   installerLaunchPath,

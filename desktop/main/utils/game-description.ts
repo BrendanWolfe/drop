@@ -1,5 +1,17 @@
 import { micromark } from "micromark";
 
+export function libraryDescription(game: {
+  mDescription: string;
+  mShortDescription: string;
+}): string {
+  const full = game.mDescription.trim();
+  if (full && full !== "# Default description.") return full;
+  const short = game.mShortDescription.trim();
+  return short && short !== "Default description."
+    ? short
+    : "No description has been added.";
+}
+
 export function renderGameDescription(
   markdown: string,
   objectUrl: (id: string) => string,

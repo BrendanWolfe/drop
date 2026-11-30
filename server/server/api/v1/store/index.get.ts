@@ -148,7 +148,11 @@ export default defineEventHandler(async (h3) => {
         versions: {
           orderBy: { versionIndex: "desc" },
           take: 1,
-          select: { versionId: true },
+          select: {
+            versionId: true,
+            locateAfterSetup: true,
+            installerBundleId: true,
+          },
         },
       },
     });
@@ -157,7 +161,10 @@ export default defineEventHandler(async (h3) => {
       games.map(async (game) => {
         const version = game.versions[0];
         const size = version
-          ? await gameSizeManager.getVersionSize(version.versionId)
+          ? await gameSizeManager.getStoreVersionSize(
+              version.versionId,
+              version.locateAfterSetup || !!version.installerBundleId,
+            )
           : null;
         return { id: game.id, size: size?.installSize ?? null };
       }),

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DownloadRegistry, type ActiveDownload } from "./registry.ts";
+import { displayDownloadVersion, downloadTitleLookup } from "./titles.ts";
 
 const entry: Omit<ActiveDownload, "startedAt" | "updatedAt" | "stale"> = {
   sessionId: "session",
@@ -48,6 +49,67 @@ test("emulator downloads appear alongside game downloads", () => {
       .map((download) => download.gameId)
       .sort(),
     ["emulator", "game"],
+  );
+});
+
+test("live reporting resolves separate companions for the same game and hides asset IDs", async () => {
+  const registry = new DownloadRegistry();
+  const game = { id: entry.gameId, mName: "Installer game" };
+  const asset = (name: string) => ({
+    id: `installer-asset-${name}`,
+    name,
+    version: { game },
+  });
+  const reports = [
+    entry,
+    ...["Game data", "Extra files"].map((name) => ({
+      ...entry,
+      sessionId: name,
+      versionId: asset(name).id,
+    })),
+  ];
+  const titleFor = await downloadTitleLookup(
+    [
+      ...reports,
+      { ...reports[1]!, gameId: "unrelated" },
+      { ...entry, versionId: "installer-asset-missing" },
+    ],
+    async (ids) => {
+      assert.deepEqual(ids, [game.id]);
+      return [game];
+    },
+    async (ids) => {
+      assert.deepEqual(ids, [
+        asset("Game data").id,
+        asset("Extra files").id,
+        "installer-asset-missing",
+      ]);
+      return [asset("Game data"), asset("Extra files")];
+    },
+  );
+  assert.equal(titleFor({ ...reports[1]!, gameId: "unrelated" }), undefined);
+  assert.equal(
+    titleFor({ ...entry, versionId: "installer-asset-missing" }),
+    undefined,
+  );
+  registry.replace(
+    "client",
+    "boot",
+    1,
+    reports.map((report) => ({
+      ...report,
+      gameTitle: titleFor(report)!,
+      versionId: displayDownloadVersion(report.versionId),
+    })),
+    0,
+  );
+  assert.deepEqual(
+    registry.snapshot(0).map((report) => [report.gameTitle, report.versionId]),
+    [
+      ["Extra files (installer companion for Installer game)", ""],
+      ["Game data (installer companion for Installer game)", ""],
+      ["Installer game", "version"],
+    ],
   );
 });
 

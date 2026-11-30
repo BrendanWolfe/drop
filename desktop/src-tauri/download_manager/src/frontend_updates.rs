@@ -22,11 +22,15 @@ pub struct DownloadActivityEvent {
 pub struct QueueUpdateEventQueueData {
     pub meta: DownloadableMetadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub status: DownloadStatus,
     pub dl_progress: f64,
     pub dl_current: usize,
     pub dl_max: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dl_eta_seconds: Option<usize>,
     pub disk_progress: f64,
     pub disk_current: usize,
     pub disk_max: usize,

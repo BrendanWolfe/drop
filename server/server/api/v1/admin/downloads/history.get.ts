@@ -1,6 +1,7 @@
 import aclManager from "~/server/internal/acls";
 import prisma from "~/server/internal/db/database";
 import { historyPage } from "~/server/internal/activity/validation";
+import { displayDownloadVersion } from "~/server/internal/downloads/titles";
 
 export default defineEventHandler(async (h3) => {
   if (!(await aclManager.allowSystemACL(h3, ["downloads:read"])))
@@ -25,6 +26,7 @@ export default defineEventHandler(async (h3) => {
   return {
     items: rows.slice(0, page.take).map((row) => ({
       ...row,
+      versionId: displayDownloadVersion(row.versionId),
       bytesDownloaded: row.bytesDownloaded.toString(),
       bytesTotal: row.bytesTotal.toString(),
     })),

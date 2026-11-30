@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { recordDownloadActivity } from "./history.ts";
+import { downloadTitleLookup } from "../downloads/titles.ts";
 import type { DownloadActivityBody } from "./validation.ts";
 
 const identity = {
@@ -36,6 +37,8 @@ function store() {
       const row = rows.get(`${where.clientId}/${where.sessionId}`);
       if (
         !row ||
+        row.gameId !== where.gameId ||
+        row.versionId !== where.versionId ||
         row.endedAt !== null ||
         ("startedAt" in where && row.startedAt !== null)
       )
@@ -73,6 +76,60 @@ test("download attempts save who, what, start/end times and large byte counts", 
   assert.equal((row.startedAt as Date).getTime(), 2000);
   assert.equal((row.endedAt as Date).getTime(), 3000);
   assert.equal(row.bytesDownloaded, 5_000_000_000n);
+});
+
+test("companion history records independent attempts with server-resolved names", async () => {
+  const { rows, writer } = store();
+  const asset = {
+    ...body,
+    versionId: "installer-asset-one",
+    sessionId: "companion-attempt",
+  };
+  const titleFor = await downloadTitleLookup(
+    [body, asset],
+    async () => [{ id: "game", mName: "Breath of the Wild (Recomp)" }],
+    async () => [
+      {
+        id: asset.versionId,
+        name: "Breath of the Wild",
+        version: { game: { id: "game", mName: "Breath of the Wild (Recomp)" } },
+      },
+    ],
+  );
+  await recordDownloadActivity(
+    writer,
+    { ...identity, gameTitle: titleFor(body)! },
+    body,
+  );
+  const companion = { ...identity, gameTitle: titleFor(asset)! };
+  await recordDownloadActivity(writer, companion, asset);
+  await recordDownloadActivity(writer, companion, {
+    ...asset,
+    state: "Downloading",
+    occurredAt: 2000,
+  });
+  await recordDownloadActivity(writer, companion, {
+    ...asset,
+    versionId: "installer-asset-other",
+    state: "Failed",
+    occurredAt: 2500,
+  });
+  assert.equal(rows.get("desktop/companion-attempt")?.state, "Downloading");
+  await recordDownloadActivity(writer, companion, {
+    ...asset,
+    state: "Completed",
+    bytesDownloaded: 16_500_000_000,
+    bytesTotal: 16_500_000_000,
+    occurredAt: 3000,
+  });
+  assert.equal(rows.get("desktop/attempt")?.state, "Queued");
+  const completed = rows.get("desktop/companion-attempt");
+  assert.equal(
+    completed?.gameTitle,
+    "Breath of the Wild (installer companion for Breath of the Wild (Recomp))",
+  );
+  assert.equal(completed?.state, "Completed");
+  assert.equal(completed?.bytesDownloaded, 16_500_000_000n);
 });
 test("retries and out-of-order updates never duplicate or reopen terminal records", async () => {
   for (const state of ["Completed", "Cancelled", "Failed"] as const) {

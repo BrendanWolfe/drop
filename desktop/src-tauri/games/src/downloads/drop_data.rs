@@ -14,7 +14,7 @@ pub type DropData = v1::DropData;
 pub static DROPDATA_PATH: &str = ".dropdata";
 
 pub mod v1 {
-    use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+    use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::SystemTime};
 
     use database::{models::data::UserConfiguration, platform::Platform};
     use serde::{Deserialize, Serialize};
@@ -38,6 +38,9 @@ pub mod v1 {
         pub installed_version: Option<database::GameVersion>,
         #[serde(default)]
         pub setup_completed: Option<bool>,
+        /// A policy response must still belong to this successful setup run.
+        #[serde(default)]
+        pub installer_cleanup_pending: Option<SystemTime>,
         #[serde(default)]
         pub companion_only: bool,
         #[serde(default)]
@@ -66,6 +69,7 @@ pub mod v1 {
                 emulator: false,
                 installed_version: None,
                 setup_completed: None,
+                installer_cleanup_pending: None,
                 companion_only: false,
                 companion_files: Default::default(),
                 installer_asset_files: None,

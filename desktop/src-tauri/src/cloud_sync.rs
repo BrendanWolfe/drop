@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use cloud_saves::snapshot::{self, Contents, Kind, Manifest, Root};
 use database::{
-    ApplicationTransientStatus, DatabaseAuth, borrow_db_checked, borrow_db_mut_checked,
+    ApplicationTransientStatus, DatabaseAuth, GameDownloadStatus, borrow_db_checked, borrow_db_mut_checked,
     db::DATA_ROOT_DIR, platform::Platform,
 };
 use remote::{auth::authorization_header_for, utils::DROP_CLIENT_ASYNC};
@@ -141,6 +141,8 @@ struct Pending {
     kind: String,
     manifest: Manifest,
     checksum: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rejected_at_archive_limit: Option<u64>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -234,20 +236,26 @@ fn installed(id: &str) -> Result<(String, PathBuf)> {
         .installed_game_version
         .get(id)
         .context("Install the game before syncing its saves.")?;
-    if db
+    let root = if db
         .applications
         .game_versions
         .get(&meta.version)
         .is_some_and(|version| version.locate_after_setup)
     {
-        bail!("Cloud saves are not supported for installer packages.");
-    }
-    Ok((
-        format!("{:?}", meta.target_platform),
+        if !matches!(db.applications.game_statuses.get(id), Some(GameDownloadStatus::Installed {
+            install_type: database::models::data::InstalledGameType::Installed, ..
+        })) {
+            bail!("Finish running setup before syncing cloud saves.");
+        }
+        process::resolution::located_installer_game(&db, meta)
+            .context("Locate the installed game before syncing its saves.")?
+            .root
+    } else {
         db.applications
             .resolve_install_path(meta)
-            .map_err(|e| anyhow!(e))?,
-    ))
+            .map_err(|e| anyhow!(e))?
+    };
+    Ok((format!("{:?}", meta.target_platform), root))
 }
 
 fn running(id: &str) -> bool {
@@ -504,6 +512,7 @@ async fn capture_pending(
         kind: kind.into(),
         manifest,
         checksum,
+        rejected_at_archive_limit: None,
     })
 }
 
@@ -560,6 +569,19 @@ async fn upload_pending(
             .timeout(Duration::from_secs(120))
             .send()
             .await?;
+        if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            let message = format!(
+                "The server or its proxy refused this {:.1} MiB cloud-save upload (HTTP 413; Drop's configured limit is {:.1} MiB). Your snapshot is still on this device. Ask the server admin to check both limits, then retry with Upload local saves.",
+                bytes as f64 / (1024.0 * 1024.0),
+                remote.limits.archive_bytes as f64 / (1024.0 * 1024.0),
+            );
+            if let Some(pending) = &mut state.pending {
+                pending.rejected_at_archive_limit = Some(remote.limits.archive_bytes);
+            }
+            state.message = Some(message.clone());
+            save(directory, state)?;
+            bail!(message);
+        }
         check_response(response)
             .await?
             .json::<SnapshotSummary>()
@@ -634,7 +656,9 @@ async fn automatic_game(session: &Session, id: &str, connected: bool) -> Result<
     let remote = match fresh {
         Ok(remote) => remote,
         Err(error) => {
-            state.message = Some(error.to_string());
+            if !state.pending.as_ref().is_some_and(|pending| pending.rejected_at_archive_limit.is_some()) {
+                state.message = Some(error.to_string());
+            }
             save(&directory, &state)?;
             state
                 .remote
@@ -643,12 +667,16 @@ async fn automatic_game(session: &Session, id: &str, connected: bool) -> Result<
         }
     };
     state.remote = Some(remote.clone());
-    if online {
+    let blocked_upload = state.pending.as_ref().is_some_and(|pending| {
+        pending.rejected_at_archive_limit.is_some_and(|limit| remote.limits.archive_bytes <= limit)
+            && !remote.snapshots.iter().any(|snapshot| snapshot.id == pending.id && snapshot.checksum == pending.checksum)
+    });
+    if online && !blocked_upload {
         state.message = None;
     }
     let result: Result<()> = async {
         if state.pending.is_some() {
-            if online { upload_pending(session, id, &namespace, &directory, &mut state, &remote).await?; }
+            if online && !blocked_upload { upload_pending(session, id, &namespace, &directory, &mut state, &remote).await?; }
             return Ok(());
         }
         let contents = scan(resolve_roots(id, &namespace, &remote.locations)?).await?;

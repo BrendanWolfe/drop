@@ -2,6 +2,7 @@ import { ArkErrors } from "arktype";
 import { defineClientEventHandler } from "~/server/internal/clients/event-handler";
 import prisma from "~/server/internal/db/database";
 import { recordDownloadActivity } from "~/server/internal/activity/history";
+import { resolveDownloadTitles } from "~/server/internal/downloads/resolve-titles";
 import {
   DownloadActivityBody,
   validTimestamp,
@@ -20,26 +21,25 @@ export default defineClientEventHandler(
         statusCode: 400,
         message: "Invalid download activity",
       });
-    const [client, user, game] = await Promise.all([
-      fetchClient(),
-      fetchUser(),
-      prisma.game.findUnique({
-        where: { id: body.gameId },
-        select: { mName: true },
-      }),
-    ]);
-    const previous = !game
-      ? await prisma.downloadHistory.findUnique({
-          where: {
-            clientId_sessionId: {
-              clientId: client.id,
-              sessionId: body.sessionId,
+    const [client, user] = await Promise.all([fetchClient(), fetchUser()]);
+    const title = (await resolveDownloadTitles([body]))(body);
+    const previous =
+      title === undefined
+        ? await prisma.downloadHistory.findUnique({
+            where: {
+              clientId_sessionId: {
+                clientId: client.id,
+                sessionId: body.sessionId,
+              },
             },
-          },
-          select: { gameId: true, gameTitle: true },
-        })
-      : null;
-    if (!game && previous?.gameId !== body.gameId)
+            select: { gameId: true, versionId: true, gameTitle: true },
+          })
+        : null;
+    if (
+      title === undefined &&
+      (previous?.gameId !== body.gameId ||
+        previous.versionId !== body.versionId)
+    )
       throw createError({ statusCode: 404 });
     await prisma.$transaction((tx) =>
       recordDownloadActivity(
@@ -49,7 +49,7 @@ export default defineClientEventHandler(
           userId: user.id,
           userName: user.displayName || user.username,
           deviceName: client.name,
-          gameTitle: game?.mName ?? previous!.gameTitle,
+          gameTitle: title ?? previous!.gameTitle,
         },
         body,
       ),

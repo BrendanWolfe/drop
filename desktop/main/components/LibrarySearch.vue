@@ -76,7 +76,7 @@
         <DisclosurePanel as="dd" class="mt-2 flex flex-col gap-y-1.5">
           <NuxtLink
             v-for="item in nav.items"
-            :key="nav.id"
+            :key="item.id"
             :class="[
               'transition-all duration-300 rounded-lg flex items-center px-1 py-0.5 hover:scale-105 active:scale-95 hover:shadow-lg hover:shadow-zinc-950/50',
               currentNavigation == item.id
@@ -86,6 +86,13 @@
                   : 'text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-300',
             ]"
             :href="item.route"
+            aria-haspopup="menu"
+            :aria-expanded="
+              contextMenu?.trigger.dataset.libraryRow === `${nav.id}:${item.id}`
+            "
+            :data-library-row="`${nav.id}:${item.id}`"
+            @contextmenu.prevent="openContextMenu(item, $event)"
+            @keydown="contextMenuKey(item, $event)"
           >
             <div class="flex items-center w-full gap-x-2">
               <div
@@ -120,6 +127,16 @@
         </DisclosurePanel>
       </Disclosure>
     </TransitionGroup>
+    <LibraryItemMenu
+      v-if="contextMenu"
+      :key="contextMenu.key"
+      :title="contextMenu.item.label"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :groups="contextItems"
+      @close="closeContextMenu"
+      @select="selectContextAction"
+    />
     <div
       v-if="loading"
       class="h-full grow flex p-8 justify-center text-zinc-100"
@@ -157,14 +174,24 @@ import {
 } from "@heroicons/vue/20/solid";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AppStatus,
   type EmptyGameStatusEnum,
   InstalledType,
   type Collection as Collection,
   type Game,
   type GameStatus,
+  type GameVersion,
 } from "~/types";
 import { TransitionGroup } from "vue";
 import { listen } from "@tauri-apps/api/event";
+import {
+  useLibraryContext,
+  type LibrarySnapshot,
+} from "~/composables/library-context";
+import {
+  libraryMenuItems,
+  type LibraryMenuAction,
+} from "~/utils/library-actions";
 
 // Style information
 const gameStatusTextStyle: { [key in EmptyGameStatusEnum]: string } = {
@@ -209,12 +236,19 @@ function getGameStatusStyleText(status: GameStatus): [string, string] {
 
 const router = useRouter();
 const addGameOpen = ref(false);
+const libraryContext = useLibraryContext();
+const appState = useAppState();
+const online = computed(() => appState.value?.status === AppStatus.SignedIn);
 
 const searchQuery = ref("");
 
 const loading = ref(false);
 const games: {
-  [key: string]: { game: Game; status: Ref<GameStatus, GameStatus> };
+  [key: string]: {
+    game: Game;
+    status: Ref<GameStatus>;
+    version: Ref<GameVersion | null | undefined>;
+  };
 } = {};
 
 const collections: Ref<Collection[]> = ref([]);
@@ -235,21 +269,16 @@ async function calculateGames(clearAll = false, forceRefresh = false) {
   loading.value = false;
 }
 
-type FetchLibraryResponse = {
-  library: Game[];
-  collections: Collection[];
-  other: Game[];
-  missing: Game[];
-};
-
+let refreshNumber = 0;
 async function calculateGamesLogic(clearAll = false, forceRefresh = false) {
+  const refresh = ++refreshNumber;
   if (clearAll) {
     collections.value = [];
     loading.value = true;
   }
   // If we update immediately, the navigation gets re-rendered before we
   // add all the necessary state, and it freaks tf out
-  const library = await invoke<FetchLibraryResponse>("fetch_library", {
+  const library = await invoke<LibrarySnapshot>("fetch_library", {
     hardRefresh: forceRefresh,
   });
   const allGames = [
@@ -267,6 +296,8 @@ async function calculateGamesLogic(clearAll = false, forceRefresh = false) {
     games[game.id]!.game = game;
   }
 
+  if (refresh !== refreshNumber) return;
+  libraryContext.snapshot.value = library;
   const libraryCollection = {
     id: "library",
     name: "Library",
@@ -284,7 +315,7 @@ async function calculateGamesLogic(clearAll = false, forceRefresh = false) {
 
   const missingCollection = {
     id: "missing",
-    name: "Delisted",
+    name: "Installed outside library",
     isDefault: false,
     isTools: true,
     entries: library.missing.map((v) => ({ gameId: v.id, game: v })),
@@ -345,6 +376,87 @@ const navigation = computed(() =>
 );
 
 const route = useRoute();
+type LibraryRow = (typeof navigation.value)[number]["items"][number];
+const contextMenu = shallowRef<{
+  item: LibraryRow;
+  x: number;
+  y: number;
+  trigger: HTMLElement;
+  key: number;
+}>();
+let menuNumber = 0;
+
+function openContextMenu(item: LibraryRow, event: MouseEvent | KeyboardEvent) {
+  const trigger = event.currentTarget as HTMLElement;
+  const rect = trigger.getBoundingClientRect();
+  const pointer =
+    event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0);
+  contextMenu.value = {
+    item,
+    trigger,
+    x: pointer ? event.clientX : rect.left + 8,
+    y: pointer ? event.clientY : rect.bottom,
+    key: ++menuNumber,
+  };
+}
+
+function contextMenuKey(item: LibraryRow, event: KeyboardEvent) {
+  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
+    return;
+  event.preventDefault();
+  openContextMenu(item, event);
+}
+
+function closeContextMenu(restoreFocus = false) {
+  if (restoreFocus) contextMenu.value?.trigger.focus({ preventScroll: true });
+  contextMenu.value = undefined;
+}
+
+const contextItems = computed(() => {
+  const item = contextMenu.value?.item;
+  const entry = item && games[item.id];
+  if (!item || !entry) return [];
+  return libraryMenuItems(entry.status.value, {
+    local: item.id.startsWith("local-"),
+    installer: !!entry.version.value?.locateAfterSetup,
+    verify: item.type !== "Emulator",
+    online: online.value,
+    inLibrary:
+      libraryContext.snapshot.value?.library.some(({ id }) => id === item.id) ??
+      false,
+  });
+});
+
+async function selectContextAction(action: LibraryMenuAction) {
+  const item = contextMenu.value?.item;
+  closeContextMenu(true);
+  if (!item || !games[item.id]) return;
+  if (action === "manage" || action === "remove-library") {
+    libraryContext.manage(games[item.id]!.game, action === "remove-library");
+  } else if (action === "queue") {
+    await router.push("/queue");
+  } else if (action === "details") {
+    await router.push(item.route);
+  } else {
+    if (router.currentRoute.value.path !== item.route)
+      await router.push(item.route);
+    if (router.currentRoute.value.path === item.route)
+      libraryContext.request.value = {
+        gameId: item.id,
+        path: item.route,
+        action,
+      };
+  }
+}
+
+watch(
+  () => route.path,
+  () => {
+    closeContextMenu();
+    if (libraryContext.request.value?.path !== route.path)
+      libraryContext.request.value = undefined;
+  },
+);
 const currentNavigation = computed(() => {
   return route.path.replace(/^\/library\/(?:local\/)?/, "");
 });

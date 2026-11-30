@@ -15,10 +15,11 @@ pub const CHUNK_SIZE: u64 = 1024 * 1024 * 64;
 pub const MAX_FILE_COUNT: usize = 512;
 
 use crate::versions::{
-    archive_backend::ZipVersionBackend,
     create_backend_constructor, is_zip_file,
     types::{VersionBackend, VersionFile},
 };
+
+mod zip_scan;
 
 #[async_trait]
 pub trait ManifestWriterFactory: Send + Sync {
@@ -58,14 +59,20 @@ where
     Writer: AsyncWrite + Unpin,
 {
     let dir = dir.as_ref();
-    let backend: Box<dyn VersionBackend + Send + Sync> =
-        if !selected_files.is_empty() && is_zip_file(dir) {
-            Box::new(ZipVersionBackend::indexed_zip(dir.to_path_buf()).await?)
-        } else {
-            create_backend_constructor(dir).ok_or(anyhow!(
-                "Could not create backend for path. Is this structure supported?"
-            ))?()?
-        };
+    if is_zip_file(dir) {
+        return zip_scan::generate(
+            dir,
+            selected_files,
+            progress_sfn,
+            log_sfn,
+            factory,
+            semaphore,
+        )
+        .await;
+    }
+    let backend = create_backend_constructor(dir).ok_or(anyhow!(
+        "Could not create backend for path. Is this structure supported?"
+    ))?()?;
     generate_backend_manifest(
         backend.as_ref(),
         selected_files,
@@ -132,6 +139,10 @@ where
     )
     .await?;
 
+    finish_manifest(manifest)
+}
+
+fn finish_manifest(manifest: HashMap<String, ChunkData>) -> anyhow::Result<Manifest> {
     let mut key = [0u8; 16];
     getrandom::fill(&mut key).map_err(|err| anyhow!("failed to generate key: {:?}", err))?;
 

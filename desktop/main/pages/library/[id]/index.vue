@@ -69,7 +69,7 @@
           </div>
         </div>
 
-        <div class="mt-8 flex flex-row gap-x-4 items-stretch">
+        <div class="mt-8 flex flex-wrap items-stretch gap-4">
           <!-- Do not add scale animations to this: https://stackoverflow.com/a/35683068 -->
           <GameStatusButton
             @install="() => installFlow()"
@@ -124,6 +124,15 @@
             <BuildingStorefrontIcon class="mr-2 size-5" aria-hidden="true" />
             Store
           </NuxtLink>
+          <button
+            v-if="appState?.status === AppStatus.SignedIn"
+            type="button"
+            class="inline-flex min-h-12 items-center gap-2 rounded-md bg-zinc-800/50 px-4 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+            @click="libraryContext.manage(game)"
+          >
+            <RectangleStackIcon class="size-5" aria-hidden="true" /> Manage
+            library
+          </button>
         </div>
         <p
           v-if="
@@ -178,8 +187,8 @@
             <CloudSavePanel
               v-if="
                 game.type === 'Game' &&
-                !installerPackage &&
-                (status.type === 'Installed' || status.type === 'Running')
+                (status.type === 'Installed' || status.type === 'Running') &&
+                (!installerPackage || !!installerLocation)
               "
               :key="game.id"
               :game-id="game.id"
@@ -854,7 +863,10 @@ import {
   PlayIcon,
   InformationCircleIcon,
 } from "@heroicons/vue/20/solid";
-import { BuildingStorefrontIcon } from "@heroicons/vue/24/outline";
+import {
+  BuildingStorefrontIcon,
+  RectangleStackIcon,
+} from "@heroicons/vue/24/outline";
 import {
   ArrowDownTrayIcon,
   CheckCircleIcon,
@@ -864,12 +876,20 @@ import {
 } from "@heroicons/vue/24/solid";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AppStatus,
   InstalledType,
   type InstalledEmulator,
   type InstallLocations,
   type InstallerLocation,
 } from "~/types";
-import { renderGameDescription } from "~/utils/game-description";
+import {
+  useLibraryContext,
+  useLibraryPageActions,
+} from "~/composables/library-context";
+import {
+  libraryDescription,
+  renderGameDescription,
+} from "~/utils/game-description";
 import { canStartStoreDownload } from "~/utils/store-download";
 import {
   hasInstallerDiskSpace,
@@ -891,9 +911,11 @@ import {
 
 const route = useRoute();
 const router = useRouter();
-const id = route.params.id.toString();
+const id = String(route.params.id);
+const appState = useAppState();
+const libraryContext = useLibraryContext();
 
-const { game, status, version } = await useGame(id);
+const { game, status, version } = await useGame(id, true);
 const installerPackage = computed(() => !!version.value?.locateAfterSetup);
 const installerLocation = ref<InstallerLocation | null>(null);
 const checkingLocation = ref(false);
@@ -901,6 +923,10 @@ const locateOpen = ref(false);
 let locationRequest = 0;
 async function refreshInstallerLocation() {
   const request = ++locationRequest;
+  if (installerPackage.value && status.value.type === "Running") {
+    checkingLocation.value = false;
+    return;
+  }
   if (
     !installerPackage.value ||
     status.value.type !== "Installed" ||
@@ -966,7 +992,10 @@ async function updateGame() {
 
 const bannerUrl = await useObject(game.mBannerObjectId);
 
-const htmlDescription = renderGameDescription(game.mDescription, useObject);
+const htmlDescription = renderGameDescription(
+  libraryDescription(game),
+  useObject,
+);
 
 function formatPlaytime(seconds: number): string {
   return `${(seconds / 3600).toFixed(1)}h`;
@@ -1490,6 +1519,37 @@ async function kill() {
     console.error(e);
   }
 }
+
+useLibraryPageActions(id, {
+  play: async () => {
+    if (status.value.type !== "Installed") return;
+    if (
+      installerPackage.value &&
+      status.value.install_type.type === InstalledType.Installed
+    ) {
+      await refreshInstallerLocation();
+      if (!installerLocation.value) {
+        locateOpen.value = true;
+        return;
+      }
+    }
+    await launch();
+  },
+  stop: () => {
+    if (status.value.type === "Running") return kill();
+  },
+  install: () => installFlow(),
+  resume: resumeDownload,
+  update: updateGame,
+  options: () => {
+    configureModalOpen.value = true;
+  },
+  folder: openGameFolder,
+  verify: () => {
+    integrityOpen.value = true;
+  },
+  rerun: rerunInstaller,
+});
 
 function nextImage() {
   currentImageIndex.value =

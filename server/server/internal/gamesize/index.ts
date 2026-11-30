@@ -3,6 +3,8 @@ import prisma from "../db/database.ts";
 import { sum } from "../../../utils/array.ts";
 import { createDownloadManifestDetails } from "../library/manifest/index.ts";
 import { castManifest } from "../library/manifest/utils.ts";
+import type { LibraryInput } from "../library/installer-input-paths.ts";
+import { archiveCompanionSize, pinnedCompanionSize } from "./companion-size.ts";
 
 export type GameVersionSize = {
   versionId: string;
@@ -20,6 +22,8 @@ class GameSizeManager {
     cacheHandler.createCache<GameVersionSize>("versionSizes");
   private gameBreakdownCache =
     cacheHandler.createCache<GameSizeBreakdown>("gameBreakdown");
+  private storeVersionSizesCache =
+    cacheHandler.createCache<GameVersionSize>("storeVersionSizes");
 
   private gameVersionSizeCacheKey(versionId: string, previousId?: string) {
     return `${versionId}${previousId ? `-from-${previousId}` : ""}`;
@@ -70,6 +74,100 @@ class GameSizeManager {
         versionId,
       } satisfies GameVersionSize;
       await this.gameVersionsSizesCache.set(key, result);
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Fresh-install estimate for the store; do not change Desktop's per-payload size. */
+  async getStoreVersionSize(
+    versionId: string,
+    installer: boolean,
+  ): Promise<GameVersionSize | null> {
+    if (!installer) return this.getVersionSize(versionId);
+    const key = `store-${versionId}`;
+    const cached = await this.storeVersionSizesCache.get(key);
+    if (cached) return cached;
+    try {
+      const [base, version] = await Promise.all([
+        this.getVersionSize(versionId),
+        prisma.gameVersion.findUnique({
+          where: { versionId },
+          select: {
+            installerLibraryInputs: true,
+            installerAssets: {
+              select: {
+                id: true,
+                filesystemKey: true,
+                targetPath: true,
+                manifest: true,
+              },
+            },
+          },
+        }),
+      ]);
+      if (!base || !version) return null;
+      const result = { ...base };
+      const assets = new Set<string>();
+      for (const asset of version.installerAssets) {
+        const key = asset.filesystemKey
+          ? JSON.stringify([asset.filesystemKey, asset.targetPath])
+          : asset.id;
+        if (assets.has(key)) continue;
+        assets.add(key);
+        const manifest = castManifest(asset.manifest);
+        result.installSize += manifest.archive?.install_size ?? manifest.size;
+        result.downloadSize += manifest.size;
+      }
+
+      const bySource = new Map<string, LibraryInput[]>();
+      const inputs = (version.installerLibraryInputs ?? []) as LibraryInput[];
+      for (const input of inputs) {
+        const group = bySource.get(input.versionId) ?? [];
+        group.push(input);
+        bySource.set(input.versionId, group);
+      }
+      const sizes = await Promise.all(
+        [...bySource].map(async ([pinnedId, inputs]) => {
+          const source = await prisma.gameVersion.findUnique({
+            where: {
+              versionId: pinnedId,
+              gameId: inputs[0]!.gameId,
+              onlySetup: false,
+            },
+            select: { companionArchiveManifest: true, fileList: true },
+          });
+          if (!source) return null;
+          if (source.companionArchiveManifest)
+            return archiveCompanionSize(
+              castManifest(source.companionArchiveManifest),
+              inputs,
+            );
+          // A store request must not trigger an archive scan. The import normally
+          // prepares this index before publishing the installer version.
+          if (
+            source.fileList.length === 1 &&
+            source.fileList[0] === ".drop-archive"
+          )
+            return null;
+          const detail = await createDownloadManifestDetails(pinnedId);
+          return pinnedCompanionSize(
+            detail.manifests,
+            (name) =>
+              Object.hasOwn(detail.fileList, name)
+                ? detail.fileList[name]
+                : undefined,
+            inputs,
+          );
+        }),
+      );
+      for (const size of sizes) {
+        if (!size) return null;
+        result.installSize += size.installSize;
+        result.downloadSize += size.downloadSize;
+      }
+      await this.storeVersionSizesCache.set(key, result);
       return result;
     } catch {
       return null;

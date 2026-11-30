@@ -7,6 +7,7 @@ pub mod error;
 pub mod extract;
 mod install_path;
 pub mod installer_files;
+pub mod installer_cleanup;
 pub mod integrity;
 mod limiter;
 pub mod server_archive;
