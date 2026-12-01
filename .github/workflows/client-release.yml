@@ -35,8 +35,8 @@ jobs:
         with:
           node-version: lts/*
 
-      - name: Test release channel policy
-        run: node --test .github/scripts/release-channel.test.mjs
+      - name: Test release channel and updater manifest
+        run: node --test .github/scripts/release-channel.test.mjs .github/scripts/build-desktop-updater-manifest.test.mjs
 
       - name: Resolve release channel
         id: channel
@@ -187,20 +187,40 @@ jobs:
           releaseCommitish: ${{ needs.prepare.outputs.branch }}
           releaseDraft: ${{ github.event_name != 'release' }}
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
-          # Dev builds remain manually installable, but cannot reach old updaters either.
-          includeUpdaterJson: ${{ needs.prepare.outputs.prerelease == 'false' }}
-          updaterJsonPreferNsis: true
+          # Matrix jobs upload packages and signatures only; don't race on latest.json.
+          includeUpdaterJson: false
           args: ${{ matrix.args }} --config src-tauri/tauri.updater.conf.json
           projectPath: ./desktop
 
   publish-release:
     needs: [prepare, publish-tauri]
-    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        if: needs.prepare.outputs.prerelease == 'false'
+
+      - uses: actions/setup-node@v7
+        if: needs.prepare.outputs.prerelease == 'false'
+        with:
+          node-version: lts/*
+
+      - name: Verify all stable packages and publish one updater manifest
+        if: needs.prepare.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > "$RUNNER_TEMP/release.json"
+          gh release download "$RELEASE_TAG" --pattern '*.sig' --dir "$RUNNER_TEMP/updater"
+          node .github/scripts/build-desktop-updater-manifest.mjs "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/updater" "$RUNNER_TEMP/updater/latest.json"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/updater/latest.json" --clobber
+
       - name: Publish only after every desktop platform succeeds
+        if: github.event_name != 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

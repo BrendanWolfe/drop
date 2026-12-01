@@ -330,6 +330,29 @@ pub fn has_inventory(root: &Path) -> bool {
     root.join(INVENTORY).symlink_metadata().is_ok()
 }
 
+/// Managed package internals are never candidates for a located game. The
+/// package directory itself can still hold the game installed by setup.
+pub fn is_installer_internal_path(package: &Path, path: &Path) -> bool {
+    path.strip_prefix(package)
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .and_then(|part| part.as_os_str().to_str())
+        .is_some_and(|part| {
+            [
+                INSTALLER_ASSET_DIR,
+                droplet_types::ARCHIVE_CACHE_DIR,
+                droplet_types::ARCHIVE_INVENTORY,
+                ".drop-archive-files.tmp",
+                INVENTORY,
+                ".drop-installer-files.tmp",
+                DROPDATA_PATH,
+                ".dropdata.tmp",
+            ]
+            .iter()
+            .any(|name| part.eq_ignore_ascii_case(name))
+        })
+}
+
 fn validate_root(root: &Path) -> io::Result<()> {
     if !root.symlink_metadata()?.is_dir() {
         return Err(io::Error::other(
@@ -438,14 +461,24 @@ pub fn resolve_library_input(
 
 pub fn remove(root: &Path, id: &str, installed_game: Option<&Path>) -> io::Result<()> {
     validate_root(root)?;
+    let canonical_root = dunce::canonicalize(root)?;
+    let root = canonical_root.as_path();
+    let installed_game = installed_game.map(|path| {
+        dunce::canonicalize(path).unwrap_or_else(|_| dunce::simplified(path).to_path_buf())
+    });
     let files = read_named_inventory(root, id, INVENTORY)?;
     validate_names(files.iter())?;
     let archive = super::server_archive::read_inventory(root, id)?;
     validate_names(archive.iter())?;
-    remove_assets(root, id, installed_game)?;
-    for name in files.iter().chain(&archive) {
+    remove_assets(root, id, installed_game.as_deref())?;
+    // If the game lives in the package root itself, even inventoried payloads
+    // may now be in use by the game. Keep them all in that case.
+    let shared_root = installed_game
+        .as_deref()
+        .is_some_and(|game| root.starts_with(game));
+    for name in files.iter().chain(&archive).filter(|_| !shared_root) {
         let payload = super::integrity::payload_path(root, name)?;
-        if installed_game.is_some_and(|game| payload.starts_with(game)) {
+        if installed_game.as_deref().is_some_and(|game| payload.starts_with(game)) {
             continue;
         }
         match fs::remove_file(payload) {
@@ -461,6 +494,9 @@ pub fn remove(root: &Path, id: &str, installed_game: Option<&Path>) -> io::Resul
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
+    }
+    if shared_root {
+        return Ok(());
     }
     // An installer may have left other files here. Never remove them.
     match fs::remove_dir(root) {
@@ -823,5 +859,22 @@ mod tests {
         remove(root, "test", Some(&game)).unwrap();
         assert!(!root.join("release/setup.exe").exists());
         assert!(game.join("play.exe").is_file());
+    }
+
+    #[test]
+    fn removing_a_registration_for_a_shared_root_keeps_all_colocated_payloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["setup.exe", "game.dll", "play.exe", "save.dat"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        record(root, "test", &["setup.exe".into(), "game.dll".into()]).unwrap();
+        super::super::server_archive::write_inventory(root, "test", vec!["play.exe".into()])
+            .unwrap();
+        remove(root, "test", Some(&root.join("."))).unwrap();
+        for name in ["setup.exe", "game.dll", "play.exe", "save.dat"] {
+            assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
+        }
+        assert!(!has_inventory(root));
     }
 }

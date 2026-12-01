@@ -65,6 +65,35 @@
         </p>
       </section>
 
+      <section
+        v-if="installerVersions.length"
+        class="mt-6"
+        aria-labelledby="installer-versions"
+      >
+        <h2 id="installer-versions" class="text-sm font-semibold text-zinc-100">
+          {{ $t("store.installerVersions") }}
+        </h2>
+        <ul class="mt-2 flex flex-wrap gap-2">
+          <li
+            v-for="version in installerVersions"
+            :key="version.versionId"
+            class="rounded-md bg-zinc-800/70 px-3 py-2 text-sm text-zinc-400"
+          >
+            <span class="font-medium text-zinc-200">{{ version.name }}</span>
+            <span class="ml-2">
+              {{
+                version.installerKind === "Recomp"
+                  ? $t("store.view.recomp")
+                  : $t("store.view.installer")
+              }}
+            </span>
+            <span v-if="version.originalConsole" class="ml-2">{{
+              version.originalConsole
+            }}</span>
+          </li>
+        </ul>
+      </section>
+
       <div
         class="mt-8 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-10"
       >
@@ -340,8 +369,15 @@ const gameId = route.params.id.toString();
 
 const user = useUser();
 
-const { game, rating, sizes, hasVersions, platforms, emulatorRequirements } =
-  await $dropFetch(`/api/v1/games/${gameId}`);
+const {
+  game,
+  rating,
+  sizes,
+  hasVersions,
+  platforms,
+  emulatorRequirements,
+  installerVersions,
+} = await $dropFetch(`/api/v1/games/${gameId}`);
 
 const isClient = isClientRequest();
 

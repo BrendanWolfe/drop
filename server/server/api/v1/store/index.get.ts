@@ -9,7 +9,9 @@ import {
   emulationFilterSchema,
   consoleFilterSchema,
   combineStoreFilters,
+  gameTypeFilterSchema,
   getEmulationFilter,
+  getGameTypeFilter,
   getNameFilter,
   nameSearchSchema,
 } from "~/server/internal/store/filters";
@@ -24,8 +26,10 @@ const StoreRead = type({
 
   tags: "string?",
   platform: "string?",
+  gameType: gameTypeFilterSchema.optional(),
   emulated: emulationFilterSchema.optional(),
   consoles: consoleFilterSchema.optional(),
+  recompConsoles: consoleFilterSchema.optional(),
   q: nameSearchSchema.optional(),
 
   company: "string?",
@@ -136,7 +140,13 @@ export default defineEventHandler(async (h3) => {
     platformFilter,
     companyFilter,
     ageFilter,
-    getEmulationFilter(options.emulated, options.consoles),
+    options.gameType
+      ? getGameTypeFilter(
+          options.gameType,
+          options.consoles,
+          options.recompConsoles,
+        )
+      : getEmulationFilter(options.emulated, options.consoles),
     getNameFilter(options.q),
   );
 

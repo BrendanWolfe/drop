@@ -75,6 +75,12 @@ The store adds the installer and companions together for a fresh download. The
 Desktop install dialog checks what this device still needs. Neither estimate
 includes space the third-party installer may need later.
 
+In the admin import form or version editor, set **Installer type** to **Recomp**
+for a recompiled console game. You can also set its **Original console**. This
+is a version label for the store, not a change to setup or Play. Existing
+installer versions keep the **Installer** label until edited. Under **Store →
+Game type**, **Recomp** and **Emulated** have separate console filters.
+
 Enable **Delete companion downloads after setup** when importing a version or
 in the admin version list, only for companions the installed game no longer
 needs. Desktop checks the current server setting after setup succeeds and the
@@ -111,14 +117,18 @@ same relative file, **Copy installed path** offers it with a warning. This does
 not satisfy the pin; switch to the pinned version to use the normal **Copy path**.
 The companion label does not rename or copy files inside a pinned game installation.
 
-Admins can set an optional **Expected launch file**. If it names an existing
-file in a game subfolder of the installer download (for example,
-`My Game/bin/Game.exe`), Desktop locates it automatically after setup. Otherwise
-use **Locate game** to select the installed folder and launcher. Removing the
-installer package does not remove the installed game files.
+Admins can set an optional **Expected launch file**, relative to the installer
+download folder. Use just the filename (for example, `regaliant-launcher.exe`)
+when setup puts the launcher beside the installer, or give its path in a subfolder
+(for example, `My Game/bin/Game.exe`). Desktop locates it automatically after
+setup if the file exists. Otherwise, use **Locate game**. If setup put
+the game beside the installer, you can select the installer download folder
+itself. Removing the installer package does not remove the installed game files;
+when the installer and game share a folder, Drop also leaves the installer files
+there because the game may depend on them.
 Server-enabled cloud saves are available after the game is located. For these
-installs, `<base>` in a save definition means the located game folder, not the
-installer download folder.
+installs, `<base>` in a save definition means the located game folder, which
+can be the installer download folder for a flat installation.
 For an emulated installer, choose a compatible pinned emulator when importing.
 Drop installs it as a Play dependency, not as part of the setup command. In
 **Locate game** you can select a game file or use the game folder itself.
@@ -152,7 +162,7 @@ download directories before connecting it.
   a grouped ZIP disappears as one download, shared or busy inputs stay, and
   only tracked files from the exact companion-only partial library install are
   removed. Use **Download missing files → Run installer again** afterward.
-- For a setup version with a valid nested launch hint, verify that **Play** is
+- For setup versions with valid flat and nested launch hints, verify that **Play** is
   available without using **Locate game**. Verify that a missing launcher still
   opens the picker. Set a description and a `<base>` cloud-save location on the
   server, then check the Desktop library page and upload/restore a fixture save

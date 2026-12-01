@@ -5,6 +5,7 @@ import aclManager from "~/server/internal/acls";
 import libraryManager from "~/server/internal/library";
 import { EmulatorProfile } from "~/server/internal/library/emulator-profile";
 import { InstallerFlow } from "~/server/internal/library/installer-flow";
+import { InstallerClassification } from "~/server/internal/library/installer-classification";
 
 export const ImportVersion = type({
   id: "string",
@@ -37,6 +38,7 @@ export const ImportVersion = type({
   delta: "boolean = false",
   archiveDownload: "boolean = false",
   "installerFlow?": InstallerFlow,
+  "installerClassification?": InstallerClassification,
   "installerPackage?": type({
     executable: "string",
     "autoDeleteCompanions?": "boolean",

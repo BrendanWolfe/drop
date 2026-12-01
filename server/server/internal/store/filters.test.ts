@@ -5,7 +5,9 @@ import {
   emulationFilterSchema,
   consoleFilterSchema,
   combineStoreFilters,
+  gameTypeFilterSchema,
   getEmulationFilter,
+  getGameTypeFilter,
   getNameFilter,
   nameSearchSchema,
 } from "./filters.ts";
@@ -94,6 +96,107 @@ test("the store accepts only supported game type selections", () => {
 
 const gameCube = "64ed6877-b773-461e-a2fe-e20e055ed34d";
 const ps2 = "0150e859-081c-4613-a22c-f2e5eb8b2c80";
+
+const installer = {
+  versions: {
+    some: {
+      OR: [{ locateAfterSetup: true }, { installerBundleId: { not: null } }],
+      installerKind: "Installer",
+    },
+  },
+};
+const recomp = {
+  versions: { some: { ...installer.versions.some, installerKind: "Recomp" } },
+};
+const ordinary = {
+  OR: [
+    { versions: { none: {} } },
+    { versions: { some: { NOT: { OR: installer.versions.some.OR } } } },
+  ],
+};
+
+test("Installer matches setup-and-locate versions and legacy installer bundles", () => {
+  assert.deepEqual(getGameTypeFilter("installer"), installer);
+  assert.deepEqual(getGameTypeFilter("installer", ps2), installer);
+});
+
+test("Installer combines with other game types without broadening other store filters", () => {
+  const tag = { tags: { some: { id: "adventure" } } };
+  const name = getNameFilter("Zelda");
+  const emulated = {
+    ...ordinary,
+    isEmulated: true,
+    consoleTypeId: { in: [gameCube] },
+  };
+  const native = { ...ordinary, isEmulated: false };
+  assert.deepEqual(getGameTypeFilter("emulated,installer", gameCube), {
+    OR: [emulated, installer],
+  });
+  assert.deepEqual(getGameTypeFilter("native,installer", gameCube), {
+    OR: [native, installer],
+  });
+  assert.deepEqual(getGameTypeFilter("installer,native,emulated,recomp"), {});
+  assert.deepEqual(
+    combineStoreFilters(
+      tag,
+      getGameTypeFilter("installer,native,emulated", gameCube),
+      name,
+    ),
+    { type: "Game", AND: [tag, { OR: [emulated, native, installer] }, name] },
+  );
+});
+
+test("original console filters apply to the same recomp version, not the title or other versions", () => {
+  assert.deepEqual(getGameTypeFilter("recomp"), recomp);
+  assert.deepEqual(getGameTypeFilter("recomp", gameCube, `${ps2},${ps2}`), {
+    versions: {
+      some: { ...recomp.versions.some, recompConsoleTypeId: { in: [ps2] } },
+    },
+  });
+  assert.deepEqual(
+    getGameTypeFilter("emulated,recomp,installer", gameCube, ps2),
+    {
+      OR: [
+        { ...ordinary, isEmulated: true, consoleTypeId: { in: [gameCube] } },
+        installer,
+        {
+          versions: {
+            some: {
+              ...recomp.versions.some,
+              recompConsoleTypeId: { in: [ps2] },
+            },
+          },
+        },
+      ],
+    },
+  );
+  assert.deepEqual(getGameTypeFilter("native", undefined, ps2), {
+    ...ordinary,
+    isEmulated: false,
+  });
+});
+
+test("the new game type query accepts only supported selections", () => {
+  const schema = type({ gameType: gameTypeFilterSchema.optional() });
+  assert.deepEqual(schema({}), {});
+  for (const gameType of [
+    "installer",
+    "recomp",
+    "native,emulated",
+    "emulated,installer,native",
+    "recomp,emulated,installer,native",
+  ])
+    assert.deepEqual(schema({ gameType }), { gameType });
+  for (const gameType of [
+    "",
+    "Installer",
+    "native,",
+    "native,native",
+    "installer,unknown",
+    ["installer"],
+  ])
+    assert.ok(schema({ gameType }) instanceof ArkErrors);
+});
 
 test("console selections match any selected console and only emulated games", () => {
   const expected = {

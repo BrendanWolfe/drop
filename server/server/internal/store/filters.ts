@@ -1,9 +1,22 @@
 import { type } from "arktype";
 import type { Prisma } from "~/prisma/client/client";
+import {
+  installerVersionWhere,
+  recompVersionWhere,
+} from "../library/installer-classification.ts";
 
 export const emulationFilterSchema = type(
   "'true' | 'false' | 'true,false' | 'false,true'",
 );
+
+const gameTypeOption = type("'emulated' | 'native' | 'installer' | 'recomp'");
+export const gameTypeFilterSchema = type("0 < string <= 32").narrow((value) => {
+  const types = value.split(",");
+  return (
+    new Set(types).size === types.length &&
+    types.every((option) => gameTypeOption.allows(option))
+  );
+});
 
 export const nameSearchSchema = type("string <= 200");
 const consoleIdSchema = type("string.uuid");
@@ -53,4 +66,47 @@ export function getEmulationFilter(
   }
   if (value === "true") return { isEmulated: true };
   return {};
+}
+
+export function getGameTypeFilter(
+  value: string,
+  consoles?: string,
+  recompConsoles?: string,
+): Prisma.GameWhereInput {
+  const selected = new Set(value.split(","));
+  const installer = selected.has("installer");
+  const recomp = selected.has("recomp");
+  if (selected.size === 4 && !consoles && !recompConsoles) return {};
+
+  // A title can mix ordinary builds and setup versions. Match each selected
+  // type independently, without making a recomp count as a regular installer.
+  const ordinary = {
+    OR: [
+      { versions: { none: {} } },
+      { versions: { some: { NOT: installerVersionWhere } } },
+    ],
+  } satisfies Prisma.GameWhereInput;
+  const filters: Prisma.GameWhereInput[] = [];
+  if (selected.has("emulated"))
+    filters.push({ ...ordinary, ...getEmulationFilter("true", consoles) });
+  if (selected.has("native")) filters.push({ ...ordinary, isEmulated: false });
+  if (installer)
+    filters.push({
+      versions: {
+        some: { ...installerVersionWhere, installerKind: "Installer" },
+      },
+    });
+  if (recomp) {
+    const ids = [...new Set(recompConsoles?.split(",").filter(Boolean))];
+    filters.push({
+      versions: {
+        some: {
+          ...recompVersionWhere,
+          ...(ids.length && { recompConsoleTypeId: { in: ids } }),
+        },
+      },
+    });
+  }
+
+  return filters.length > 1 ? { OR: filters } : (filters[0] ?? {});
 }

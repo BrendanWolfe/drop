@@ -30,6 +30,7 @@ export default defineEventHandler(async (h3) => {
     include: {
       versions: {
         include: {
+          recompConsoleType: { select: { name: true } },
           launches: {
             include: {
               emulator: {
@@ -117,6 +118,22 @@ export default defineEventHandler(async (h3) => {
   );
 
   const emulatorRequirements = getEmulatorRequirements(game.versions);
+  const installerVersions = game.versions
+    .filter((version) => version.locateAfterSetup || version.installerBundleId)
+    .map(
+      ({
+        versionId,
+        displayName,
+        versionPath,
+        installerKind,
+        recompConsoleType,
+      }) => ({
+        versionId,
+        name: displayName || versionPath || versionId,
+        installerKind,
+        originalConsole: recompConsoleType?.name ?? null,
+      }),
+    );
   const hasVersions = game.versions.length > 0;
 
   const gameV: Omit<typeof game, "versions"> = game;
@@ -127,6 +144,7 @@ export default defineEventHandler(async (h3) => {
   return {
     game: gameV,
     emulatorRequirements,
+    installerVersions,
     rating,
     sizes,
     hasVersions,

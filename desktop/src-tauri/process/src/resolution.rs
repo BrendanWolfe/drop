@@ -10,6 +10,7 @@ use database::{
     platform::Platform,
 };
 use dynfmt::Format;
+use games::downloads::installer_files::is_installer_internal_path;
 use std::path::{Path, PathBuf};
 
 pub struct ResolvedCommand {
@@ -20,18 +21,20 @@ pub struct ResolvedCommand {
 pub fn installer_game_folder(root: &Path, package: &Path) -> Result<PathBuf, String> {
     let root = dunce::canonicalize(root).map_err(|_| "Choose an existing game folder.")?;
     let package = dunce::canonicalize(package).map_err(|_| "The installer folder is missing.")?;
-    // The package owns only its top-level files; some installers create a game
-    // subfolder right beside setup.exe. Never treat the package itself (or one
-    // of its ancestors) as the installed game.
-    if !root.is_dir()
-        || package.starts_with(&root)
-        || root.starts_with(package.join(database::install_records::INSTALLER_ASSET_DIR))
-    {
-        return Err(
-            "Choose the installed game's folder, not the installer download folder itself.".into(),
-        );
-    }
+    validate_installer_game_folder(&root, &package)?;
     Ok(root)
+}
+
+fn validate_installer_game_folder(root: &Path, package: &Path) -> Result<(), String> {
+    // Some installers write directly beside setup.exe. Still reject picking
+    // a broader parent or an internal download/cache folder as the game.
+    if !root.is_dir() {
+        return Err("Choose an existing game folder.".into());
+    }
+    if (root != package && package.starts_with(root)) || is_installer_internal_path(package, root) {
+        return Err("Choose the game folder, not a parent or an internal Drop folder.".into());
+    }
+    Ok(())
 }
 
 pub fn installer_location(
@@ -41,9 +44,14 @@ pub fn installer_location(
     platform: Platform,
     emulated: bool,
 ) -> Result<InstallerLocation, String> {
-    let root = installer_game_folder(root, package)?;
+    let root = dunce::canonicalize(root).map_err(|_| "Choose an existing game folder.")?;
+    let package = dunce::canonicalize(package).map_err(|_| "The installer folder is missing.")?;
+    validate_installer_game_folder(&root, &package)?;
     let launcher = dunce::canonicalize(launcher).map_err(|_| "Choose an existing launch file.")?;
-    if (!launcher.is_file() && !(emulated && launcher.is_dir())) || !launcher.starts_with(&root) {
+    if (!launcher.is_file() && !(emulated && launcher.is_dir()))
+        || !launcher.starts_with(&root)
+        || is_installer_internal_path(&package, &launcher)
+    {
         return Err("Choose a launch file inside the game folder.".into());
     }
     Ok(InstallerLocation {
@@ -53,27 +61,35 @@ pub fn installer_location(
     })
 }
 
-/// A configured hint is relative to the package. Only auto-locate a game in a
-/// distinct child folder, never the package root, a companion, or a symlink
-/// that would lead out of that child folder.
-pub fn hinted_installer_location(
+/// A bare filename uses the package as the game folder. For a nested hint,
+/// the first directory remains the game folder. Never follow linked paths or
+/// use Drop-managed internals as a launcher.
+fn hinted_installer_location(
     package: &Path,
     hint: &str,
     platform: Platform,
     emulated: bool,
 ) -> Option<InstallerLocation> {
-    let relative = Path::new(hint);
-    if !database::install_records::valid_relative(relative) || relative.components().count() < 2 {
+    let hint = hint.replace('\\', "/");
+    let relative = Path::new(&hint);
+    if !database::install_records::valid_relative(relative) {
         return None;
     }
     let package = dunce::canonicalize(package).ok()?;
-    let root = package.join(relative.components().next()?.as_os_str());
+    let mut parts = relative.components();
+    let first = parts.next()?;
+    let flat = parts.next().is_none();
+    let root = if flat {
+        package.clone()
+    } else {
+        package.join(first.as_os_str())
+    };
     if dunce::canonicalize(&root).ok()? != root {
         return None;
     }
     let launcher = package.join(relative);
     let location = installer_location(&root, &launcher, &package, platform, emulated).ok()?;
-    if location.launcher != launcher {
+    if location.launcher != launcher || (flat && !launcher.is_file()) {
         return None;
     }
     if !emulated {
@@ -129,6 +145,19 @@ pub fn ensure_installer_location(
         meta.target_platform,
         emulated,
     )?;
+    // A hint is for Play, not for rerunning the configured setup executable.
+    if version
+        .setups
+        .iter()
+        .filter(|setup| setup.platform == meta.target_platform)
+        .filter_map(|setup| ParsedCommand::parse(setup.command.clone()).ok())
+        .any(|setup| {
+            let command = setup.command.replace('\\', "/");
+            dunce::canonicalize(package.join(command)).is_ok_and(|path| path == location.launcher)
+        })
+    {
+        return None;
+    }
     db.applications
         .installer_locations
         .insert(meta.id.clone(), location.clone());
@@ -150,7 +179,9 @@ mod installer_tests {
         let hint = |name| hinted_installer_location(&package, name, Platform::Windows, false);
         let location = hint("My Game/bin/Play.exe").unwrap();
         assert_eq!(location.root, dunce::canonicalize(&root).unwrap());
-        assert!(hint("Setup.exe").is_none());
+        let windows_hint = hint(r"My Game\bin\Play.exe").unwrap();
+        assert_eq!(windows_hint.root, location.root);
+        assert_eq!(windows_hint.launcher, location.launcher);
         assert!(hint("My Game/bin/missing.exe").is_none());
         assert!(hint("My Game/../Setup.exe").is_none());
         #[cfg(unix)]
@@ -161,7 +192,100 @@ mod installer_tests {
     }
 
     #[test]
-    fn locate_accepts_a_nested_launcher_and_rejects_package_or_outside_files() {
+    fn flat_hint_is_saved_as_the_package_root_after_setup() {
+        use database::DownloadType;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let package = base.join("Regaliant");
+        std::fs::create_dir(&package).unwrap();
+        let launcher = package.join("regaliant-launcher.exe");
+        std::fs::write(&launcher, b"game").unwrap();
+        std::fs::write(package.join("Setup.exe"), b"setup").unwrap();
+        let mut db = Database::new(base.to_str().unwrap(), None, base.join("cache"));
+        let meta = DownloadableMetadata::new(
+            "regaliant".into(),
+            "v1".into(),
+            Platform::Windows,
+            DownloadType::Game,
+        );
+        db.applications.record_installation(
+            &meta,
+            GameDownloadStatus::Installed {
+                install_type: InstalledGameType::Installed,
+                version_id: meta.version.clone(),
+                install_dir: package.to_string_lossy().into_owned(),
+                update_available: false,
+            },
+        );
+        db.applications.game_versions.insert(
+            meta.version.clone(),
+            GameVersion {
+                game_id: meta.id.clone(),
+                version_id: meta.version.clone(),
+                display_name: None,
+                version_path: "Regaliant".into(),
+                only_setup: true,
+                locate_after_setup: true,
+                installer_companion_files: None,
+                installer_library_inputs: vec![],
+                installer_launch_path: Some("Setup.exe".into()),
+                installer_assets: vec![],
+                version_index: 0,
+                delta: false,
+                user_configuration: Default::default(),
+                launches: vec![],
+                setups: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "command": "./Setup.exe --quiet",
+                        "platform": meta.target_platform,
+                        "protonCompatible": false,
+                    }))
+                    .unwrap(),
+                ],
+            },
+        );
+        assert!(ensure_installer_location(&mut db, &meta).is_none());
+        assert!(!db.applications.installer_locations.contains_key(&meta.id));
+        db.applications
+            .game_versions
+            .get_mut(&meta.version)
+            .unwrap()
+            .installer_launch_path = Some("regaliant-launcher.exe".into());
+        let location = ensure_installer_location(&mut db, &meta).unwrap();
+        assert_eq!(location.root, package);
+        assert_eq!(location.launcher, launcher);
+        let saved = located_installer_game(&db, &meta).unwrap();
+        assert_eq!(saved.launcher, location.launcher);
+        assert_eq!(saved.root, location.root);
+    }
+
+    #[test]
+    fn flat_hints_reject_missing_files_links_and_drop_internals() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path();
+        let hint = |name| hinted_installer_location(package, name, Platform::Windows, true);
+        std::fs::create_dir(package.join("directory.exe")).unwrap();
+        std::fs::write(package.join(".dropdata"), b"metadata").unwrap();
+        for invalid in [
+            "absent.exe",
+            "directory.exe",
+            ".dropdata",
+            r"..\Other.exe",
+            r"C:\Other.exe",
+        ] {
+            assert!(hint(invalid).is_none(), "accepted {invalid}");
+        }
+        #[cfg(unix)]
+        {
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            std::os::unix::fs::symlink(outside.path(), package.join("Link.exe")).unwrap();
+            assert!(hint("Link.exe").is_none());
+        }
+    }
+
+    #[test]
+    fn locate_accepts_a_nested_launcher_and_rejects_parent_or_outside_files() {
         let temp = tempfile::tempdir().unwrap();
         let package = temp.path().join("download");
         let root = temp.path().join("installed");
@@ -174,9 +298,6 @@ mod installer_tests {
 
         assert!(installer_location(&root, &launcher, &package, Platform::Windows, false).is_ok());
         assert!(installer_location(&root, &installer, &package, Platform::Windows, false).is_err());
-        assert!(
-            installer_location(&package, &installer, &package, Platform::Windows, false).is_err()
-        );
         assert!(
             installer_location(temp.path(), &launcher, &package, Platform::Windows, false).is_err()
         );
@@ -200,6 +321,35 @@ mod installer_tests {
         assert!(
             installer_location(&nested, &installer, &package, Platform::Windows, false).is_err()
         );
+    }
+
+    #[test]
+    fn locate_accepts_the_package_root_but_not_managed_internal_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("download");
+        std::fs::create_dir(&package).unwrap();
+        let launcher = package.join("Play.exe");
+        std::fs::write(&launcher, b"game").unwrap();
+        let location =
+            installer_location(&package, &launcher, &package, Platform::Windows, false).unwrap();
+        assert_eq!(location.root, dunce::canonicalize(&package).unwrap());
+        assert_eq!(location.launcher, dunce::canonicalize(&launcher).unwrap());
+        assert!(installer_location(&package, &package, &package, Platform::Windows, true).is_ok());
+
+        for internal in [
+            database::install_records::INSTALLER_ASSET_DIR,
+            ".drop-archive-cache",
+        ] {
+            let internal = package.join(internal);
+            std::fs::create_dir(&internal).unwrap();
+            let candidate = internal.join("Play.exe");
+            std::fs::write(&candidate, b"not the installed game").unwrap();
+            assert!(installer_game_folder(&internal, &package).is_err());
+            assert!(
+                installer_location(&package, &candidate, &package, Platform::Windows, false)
+                    .is_err()
+            );
+        }
     }
 }
 

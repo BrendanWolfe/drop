@@ -86,7 +86,7 @@
                       <div
                         v-if="section.options.length <= 10"
                         :class="
-                          section.param === 'emulated'
+                          section.param === 'gameType'
                             ? 'space-y-4'
                             : 'gap-3 grid grid-cols-2'
                         "
@@ -131,13 +131,25 @@
                           >
                           <StoreConsoleFilters
                             v-if="
-                              section.param === 'emulated' &&
-                              option.param === 'true' &&
+                              section.param === 'gameType' &&
+                              option.param === 'emulated' &&
                               emulatedSelected &&
                               consoles.length
                             "
                             v-model="consoleValues"
                             :consoles="consoles"
+                          />
+                          <StoreConsoleFilters
+                            v-if="
+                              section.param === 'gameType' &&
+                              option.param === 'recomp' &&
+                              recompSelected &&
+                              recompConsoles.length
+                            "
+                            v-model="recompConsoleValues"
+                            :consoles="recompConsoles"
+                            :label="$t('store.originalConsole')"
+                            name="recompConsoles[]"
                           />
                         </div>
                       </div>
@@ -340,13 +352,25 @@
                       >
                       <StoreConsoleFilters
                         v-if="
-                          section.param === 'emulated' &&
-                          option.param === 'true' &&
+                          section.param === 'gameType' &&
+                          option.param === 'emulated' &&
                           emulatedSelected &&
                           consoles.length
                         "
                         v-model="consoleValues"
                         :consoles="consoles"
+                      />
+                      <StoreConsoleFilters
+                        v-if="
+                          section.param === 'gameType' &&
+                          option.param === 'recomp' &&
+                          recompSelected &&
+                          recompConsoles.length
+                        "
+                        v-model="recompConsoleValues"
+                        :consoles="recompConsoles"
+                        :label="$t('store.originalConsole')"
+                        name="recompConsoles[]"
                       />
                     </div>
                   </div>
@@ -469,8 +493,16 @@ const props = defineProps<{
 
 const tags =
   await $dropFetch<Array<SerializeObject<GameTagModel>>>("/api/v1/store/tags");
-const consoles = await $dropFetch("/api/v1/store/consoles");
+const [consoles, recompConsoles] = await Promise.all([
+  $dropFetch<{ id: string; name: string }[]>(
+    "/api/v1/store/consoles?kind=emulated",
+  ),
+  $dropFetch<{ id: string; name: string }[]>(
+    "/api/v1/store/consoles?kind=recomp",
+  ),
+]);
 const consoleValues = ref<Record<string, boolean | undefined>>({});
+const recompConsoleValues = ref<Record<string, boolean | undefined>>({});
 
 const sorts: Array<StoreSortOption> = [
   {
@@ -516,11 +548,13 @@ const options: Array<StoreFilterOption> = [
   },
   {
     name: t("store.view.gameType"),
-    param: "emulated",
+    param: "gameType",
     multiple: true,
     options: [
-      { name: t("store.view.emulated"), param: "true" },
-      { name: t("store.view.native"), param: "false" },
+      { name: t("store.view.emulated"), param: "emulated" },
+      { name: t("store.view.native"), param: "native" },
+      { name: t("store.view.installer"), param: "installer" },
+      { name: t("store.view.recomp"), param: "recomp" },
     ],
   },
   ...(props.extraOptions ?? []),
@@ -534,13 +568,28 @@ const optionValues = ref<{
 );
 Object.assign(optionValues.value, props.prefilled);
 const emulatedSelected = computed(() => {
-  const value = optionValues.value.emulated;
-  return typeof value === "object" && value?.true === true;
+  const value = optionValues.value.gameType;
+  return typeof value === "object" && value.emulated === true;
+});
+const recompSelected = computed(() => {
+  const value = optionValues.value.gameType;
+  return typeof value === "object" && value.recomp === true;
 });
 
 watch(emulatedSelected, (selected) => {
   if (!selected) consoleValues.value = {};
 });
+watch(recompSelected, (selected) => {
+  if (!selected) recompConsoleValues.value = {};
+});
+
+function consoleQuery(
+  name: string,
+  selected: Record<string, boolean | undefined>,
+) {
+  const ids = Object.keys(selected).filter((id) => selected[id]);
+  return ids.length ? `${name}=${encodeURIComponent(ids.join(","))}` : "";
+}
 
 const filterQuery = computed(() => {
   const query = Object.entries(optionValues.value)
@@ -566,13 +615,9 @@ const filterQuery = computed(() => {
     query,
     extraFilters,
     searchQuery.value ? `q=${encodeURIComponent(searchQuery.value)}` : "",
-    emulatedSelected.value && Object.values(consoleValues.value).some(Boolean)
-      ? `consoles=${encodeURIComponent(
-          Object.keys(consoleValues.value)
-            .filter((id) => consoleValues.value[id])
-            .join(","),
-        )}`
-      : "",
+    emulatedSelected.value && consoleQuery("consoles", consoleValues.value),
+    recompSelected.value &&
+      consoleQuery("recompConsoles", recompConsoleValues.value),
   ]
     .filter(Boolean)
     .join("&");

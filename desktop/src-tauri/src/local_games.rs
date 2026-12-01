@@ -159,7 +159,7 @@ pub async fn remove_local_game(
 #[tauri::command]
 pub async fn find_local_launchers(id: String) -> Result<Vec<String>, String> {
     let game = fetch_local_game(id)?;
-    scan_launchers(game.root).await
+    scan_launchers(game.root, None).await
 }
 
 pub(crate) fn installer_package_meta<'a>(
@@ -709,7 +709,8 @@ pub async fn find_installer_launchers(id: String, root: PathBuf) -> Result<Vec<S
         }
         Some(location.launcher.to_string_lossy().into_owned())
     });
-    let mut candidates = scan_launchers(root).await?;
+    let package = dunce::canonicalize(package).map_err(|_| "The installer folder is missing.")?;
+    let mut candidates = scan_launchers(root, Some(package)).await?;
     if let Some(hint) = hint {
         candidates.retain(|path| path != &hint);
         candidates.insert(0, hint);
@@ -752,13 +753,21 @@ pub fn save_installer_location(
     Ok(location)
 }
 
-async fn scan_launchers(root: PathBuf) -> Result<Vec<String>, String> {
+async fn scan_launchers(root: PathBuf, package: Option<PathBuf>) -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(move || {
         walkdir::WalkDir::new(root)
             .follow_links(false)
             .max_depth(12)
             .sort_by_file_name()
             .into_iter()
+            .filter_entry(|entry| {
+                !package.as_deref().is_some_and(|package| {
+                    games::downloads::installer_files::is_installer_internal_path(
+                        package,
+                        entry.path(),
+                    )
+                })
+            })
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_file())
             .filter(|entry| {

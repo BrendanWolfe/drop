@@ -153,7 +153,27 @@
                         version.locateAfterSetup || version.installerBundleId
                       "
                     >
-                      Locate game after setup
+                      <div class="whitespace-normal font-medium text-zinc-100">
+                        {{
+                          version.installerKind === "Recomp"
+                            ? $t("store.view.recomp")
+                            : $t("store.view.installer")
+                        }}
+                        <span
+                          v-if="version.recompConsoleType"
+                          class="text-zinc-400"
+                        >
+                          {{ version.recompConsoleType.name }}</span
+                        >
+                      </div>
+                      <button
+                        v-if="game.type === 'Game'"
+                        type="button"
+                        class="mt-2 inline-flex min-h-10 items-center rounded-md bg-zinc-800 px-3 text-xs font-medium text-blue-300 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-blue-400"
+                        @click="editingInstaller = version"
+                      >
+                        {{ $t("library.admin.version.editInstallerType") }}
+                      </button>
                       <label
                         class="mt-1 flex min-h-10 cursor-pointer items-center gap-2 whitespace-normal text-xs text-zinc-300"
                       >
@@ -257,6 +277,14 @@
     @update:model-value="if (!$event) editingEmulators = undefined;"
     @saved="editingEmulators!.launches = $event"
   />
+  <GameEditorInstallerClassification
+    v-if="editingInstaller"
+    :model-value="true"
+    :game-id="game.id"
+    :version="editingInstaller"
+    @update:model-value="if (!$event) editingInstaller = undefined;"
+    @saved="Object.assign(editingInstaller!, $event)"
+  />
 </template>
 
 <script setup lang="ts">
@@ -311,6 +339,7 @@ function libraryCompanions(version: VersionType) {
     : [];
 }
 const editingEmulators = ref<VersionType>();
+const editingInstaller = ref<VersionType>();
 const cleanupSaving = reactive(new Set<string>());
 
 async function setCompanionCleanup(version: VersionType, event: Event) {

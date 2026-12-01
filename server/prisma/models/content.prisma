@@ -79,6 +79,7 @@ model ConsoleType {
   nameKey String @unique
 
   games Game[]
+  recompVersions GameVersion[]
 }
 
 model GameTag {
@@ -143,6 +144,11 @@ model UnimportedGameVersion {
   @@index([gameId])
 }
 
+enum InstallerKind {
+  Installer
+  Recomp
+}
+
 // A particular set of files that relate to the version
 model GameVersion {
   gameId    String
@@ -159,6 +165,9 @@ model GameVersion {
 
   onlySetup Boolean @default(false)
   locateAfterSetup Boolean @default(false)
+  installerKind InstallerKind @default(Installer)
+  recompConsoleTypeId String?
+  recompConsoleType ConsoleType? @relation(fields: [recompConsoleTypeId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   autoDeleteInstallerCompanions Boolean @default(false)
   installerBundleId String? @unique
   installerLibraryInputs Json?
@@ -177,6 +186,7 @@ model GameVersion {
   requiringContent GameVersion[] @relation(name: "requiredContent")
 
   @@index([gameId])
+  @@index([recompConsoleTypeId])
 }
 
 model InstallerAsset {

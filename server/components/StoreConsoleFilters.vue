@@ -2,7 +2,7 @@
   <fieldset
     class="ml-7 max-h-64 w-full space-y-1 overflow-y-auto overscroll-contain border-l border-zinc-700 pl-4 pr-2"
   >
-    <legend class="sr-only">{{ $t("emulators.consoleType") }}</legend>
+    <legend class="sr-only">{{ label ?? $t("emulators.consoleType") }}</legend>
     <label
       v-for="consoleType in consoles"
       :key="consoleType.id"
@@ -11,7 +11,7 @@
       <input
         v-model="selection[consoleType.id]"
         type="checkbox"
-        name="consoles[]"
+        :name="name ?? 'consoles[]'"
         :value="consoleType.id"
         class="size-4 shrink-0 rounded-sm border-zinc-700 bg-zinc-800 text-blue-600 focus:ring-blue-500"
       />
@@ -21,7 +21,11 @@
 </template>
 
 <script setup lang="ts">
-defineProps<{ consoles: Array<{ id: string; name: string }> }>();
+defineProps<{
+  consoles: Array<{ id: string; name: string }>;
+  label?: string;
+  name?: string;
+}>();
 const selection = defineModel<Record<string, boolean | undefined>>({
   required: true,
 });

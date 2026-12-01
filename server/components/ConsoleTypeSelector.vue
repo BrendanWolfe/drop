@@ -5,7 +5,7 @@
         :for="`${id}-select`"
         class="block text-sm/6 font-medium text-zinc-100"
       >
-        {{ $t("emulators.consoleType") }}
+        {{ label ?? $t("emulators.consoleType") }}
       </label>
       <select
         :id="`${id}-select`"
@@ -56,7 +56,7 @@
 <script setup lang="ts">
 import { FetchError } from "ofetch";
 
-defineProps<{ disabled?: boolean }>();
+defineProps<{ disabled?: boolean; label?: string }>();
 const emit = defineEmits<{ busy: [value: boolean] }>();
 const selected = defineModel<string | null>({ default: null });
 const id = useId();

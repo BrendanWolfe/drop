@@ -547,6 +547,24 @@ class LibraryManager {
     const installer = metadata.installerPackage;
     const flow = metadata.installerFlow;
     const locateAfterSetup = !!(installer || flow);
+    const classification = metadata.installerClassification;
+    if (classification && (!locateAfterSetup || game.type !== GameType.Game))
+      throw createError({
+        statusCode: 400,
+        message: "Only installer versions can have an installer type.",
+      });
+    const recompConsoleTypeId = classification?.recompConsoleTypeId;
+    if (
+      recompConsoleTypeId &&
+      !(await prisma.consoleType.findUnique({
+        where: { id: recompConsoleTypeId },
+        select: { id: true },
+      }))
+    )
+      throw createError({
+        statusCode: 400,
+        message: "Original console not found.",
+      });
     if (
       flow &&
       (!metadata.onlySetup ||
@@ -923,6 +941,10 @@ class LibraryManager {
                   onlySetup: metadata.onlySetup,
                   locateAfterSetup:
                     !!flow || setups.some(({ emulatorId }) => !!emulatorId),
+                  installerKind: classification?.installerKind,
+                  recompConsoleType: recompConsoleTypeId
+                    ? { connect: { id: recompConsoleTypeId } }
+                    : undefined,
                   autoDeleteInstallerCompanions:
                     flow?.autoDeleteCompanions ??
                     installer?.autoDeleteCompanions ??

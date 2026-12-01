@@ -9,6 +9,10 @@ import {
 
 test("installer launch paths accept Windows separators but cannot escape the game folder", () => {
   assert.equal(
+    normalizeInstallerLaunchPath("regaliant-launcher.exe"),
+    "regaliant-launcher.exe",
+  );
+  assert.equal(
     normalizeInstallerLaunchPath(" .\\bin\\My Game.exe "),
     "bin/My Game.exe",
   );

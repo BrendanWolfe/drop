@@ -14,6 +14,7 @@ const CreateConsole = type({ name: consoleNameSchema }).configure(
 export default defineEventHandler(async (h3) => {
   const allowed = await aclManager.allowSystemACL(h3, [
     "import:game:new",
+    "import:version:new",
     "game:update",
   ]);
   if (!allowed) throw createError({ statusCode: 403 });

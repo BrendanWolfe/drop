@@ -57,8 +57,9 @@ fn cleanup_package(db: &Database, meta: &DownloadableMetadata) -> Option<DropDat
         || dunce::simplified(&game_root) != location.root
         || dunce::simplified(&launcher) != location.launcher
         || !launcher.starts_with(&game_root)
-        || package_root.starts_with(&game_root)
-        || game_root.starts_with(package_root.join(database::install_records::INSTALLER_ASSET_DIR))
+        || (game_root != package_root && package_root.starts_with(&game_root))
+        || installer_files::is_installer_internal_path(&package_root, &game_root)
+        || installer_files::is_installer_internal_path(&package_root, &launcher)
     {
         return None;
     }
@@ -536,6 +537,20 @@ mod tests {
         assert!(!fixture.clean(true));
         assert!(fixture.asset_root.join("archive/one.bin").is_file());
         assert!(fixture.source_root.join("game.nup").is_file());
+    }
+
+    #[test]
+    fn cleanup_can_remove_separate_companions_when_game_uses_the_package_root() {
+        let mut fixture = Fixture::new();
+        fixture.location.root = fixture.package.clone();
+        fixture.location.launcher = fixture.package.join("Play.exe");
+        fs::write(&fixture.location.launcher, b"game").unwrap();
+        fixture.locate();
+
+        assert!(fixture.clean(true));
+        assert!(!fixture.asset_root.join("archive/one.bin").exists());
+        assert!(fixture.location.launcher.is_file());
+        assert!(fixture.package.join("setup.exe").is_file());
     }
 
     #[test]

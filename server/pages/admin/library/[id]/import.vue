@@ -263,6 +263,14 @@
         v-model="installerSelection"
         :game-id="gameId"
       />
+      <InstallerClassificationFields
+        v-if="installerFlow"
+        v-model:kind="installerKind"
+        v-model:original-console="originalConsole"
+        :disabled="importLoading"
+        class="rounded-xl bg-zinc-800 p-4"
+        @busy="classificationBusy = $event"
+      />
       <section
         v-if="installerFlow"
         class="space-y-4 rounded-xl bg-zinc-800 p-4 text-sm text-zinc-100"
@@ -616,7 +624,10 @@
       <LoadingButton
         class="w-fit ml-auto"
         :loading="importLoading"
-        :disabled="installerPackage && !installerSelection.executable"
+        :disabled="
+          (installerFlow && classificationBusy) ||
+          (installerPackage && !installerSelection.executable)
+        "
         @click="startImport"
       >
         {{ $t("library.admin.import.import") }}
@@ -684,7 +695,7 @@ import {
   PlusIcon,
 } from "@heroicons/vue/20/solid";
 import { FetchError } from "ofetch";
-import { GameType } from "~/prisma/client/enums";
+import { GameType, type InstallerKind } from "~/prisma/client/enums";
 import type { ImportVersion } from "~/server/api/v1/admin/import/version/index.post";
 import type { VersionGuess } from "~/server/internal/library";
 import type { LibraryInput } from "~/server/internal/library/installer-input-paths";
@@ -721,6 +732,9 @@ const versionGuesses = ref<Array<VersionGuess>>();
 const buildInstallerPackage = ref(false);
 const locateAfterSetup = ref(isEmulated);
 const installerLaunchPath = ref("");
+const installerKind = ref<InstallerKind>("Installer");
+const originalConsole = ref<string | null>(null);
+const classificationBusy = ref(false);
 const autoDeleteCompanions = ref(false);
 const installerLibraryInputs = ref<
   (LibraryInput & { gameName: string; versionName: string })[]
@@ -784,6 +798,9 @@ async function updateCurrentlySelectedVersion(value: number) {
   filesystemInputs.value = [];
   installerLibraryInputs.value = [];
   installerLaunchPath.value = "";
+  installerKind.value = "Installer";
+  originalConsole.value = null;
+  classificationBusy.value = false;
   autoDeleteCompanions.value = false;
   const version = versions[currentlySelectedVersion.value];
   try {
@@ -802,6 +819,7 @@ async function updateCurrentlySelectedVersion(value: number) {
 }
 
 async function startImport() {
+  if (installerFlow.value && classificationBusy.value) return;
   importLoading.value = true;
 
   if (!versionSettings.value) return;
@@ -828,6 +846,13 @@ async function startImport() {
         ...(installerFlow.value
           ? {
               delta: false,
+              installerClassification: {
+                installerKind: installerKind.value,
+                recompConsoleTypeId:
+                  installerKind.value === "Recomp"
+                    ? originalConsole.value
+                    : null,
+              },
               installerFlow: {
                 launchPath: installerLaunchPath.value,
                 autoDeleteCompanions: autoDeleteCompanions.value,

@@ -139,10 +139,10 @@ test("release tags cannot inject extra GitHub environment variables", () => {
 
 test("both branches publish, but only main exposes an automatic-update manifest", () => {
   assert.match(workflow, /push:\s+branches: \[main, develop\]/);
-  assert.ok(
-    workflow.includes(
-      "includeUpdaterJson: ${{ needs.prepare.outputs.prerelease == 'false' }}",
-    ),
+  assert.ok(workflow.includes("includeUpdaterJson: false"));
+  assert.match(
+    workflow,
+    /Verify all stable packages and publish one updater manifest\s+if: needs\.prepare\.outputs\.prerelease == 'false'/,
   );
   assert.ok(
     workflow.includes(

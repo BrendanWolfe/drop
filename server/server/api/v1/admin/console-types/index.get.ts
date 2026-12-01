@@ -4,6 +4,7 @@ import prisma from "~/server/internal/db/database";
 export default defineEventHandler(async (h3) => {
   const allowed = await aclManager.allowSystemACL(h3, [
     "import:game:new",
+    "import:version:new",
     "game:read",
     "game:update",
   ]);

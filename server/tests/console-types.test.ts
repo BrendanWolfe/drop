@@ -12,6 +12,8 @@ test("console controls and both store layouts compile as Vue components", () => 
     "components/ConsoleTypeSelector.vue",
     "components/GameEditor/Console.vue",
     "components/GameEditor/Metadata.vue",
+    "components/GameEditor/InstallerClassification.vue",
+    "components/InstallerClassificationFields.vue",
     "components/StoreConsoleFilters.vue",
     "components/StoreView.vue",
     "pages/admin/library/import.vue",
@@ -37,16 +39,24 @@ test("the reusable console picker offers a select, text input and non-submit cre
   assert.match(source, /@keydown\.enter\.prevent="createConsole"/);
 });
 
-test("mobile and desktop console subfilters share state and are nested beneath Emulated", () => {
+test("mobile and desktop share independent console subfilters for Emulated and Recomp", () => {
   const source = readComponent("components/StoreView.vue");
   const filters = [...source.matchAll(/<StoreConsoleFilters\s[^>]*\/>/g)].map(
     (match) => match[0],
   );
-  assert.equal(filters.length, 2);
-  for (const filter of filters) {
-    assert.match(filter, /section\.param === 'emulated'/);
-    assert.match(filter, /option\.param === 'true'/);
-    assert.match(filter, /emulatedSelected/);
-    assert.match(filter, /v-model="consoleValues"/);
+  assert.equal(filters.length, 4);
+  for (const [kind, model] of [
+    ["emulated", "consoleValues"],
+    ["recomp", "recompConsoleValues"],
+  ]) {
+    const nested = filters.filter((filter) =>
+      filter.includes(`option.param === '${kind}'`),
+    );
+    assert.equal(nested.length, 2);
+    for (const filter of nested) {
+      assert.match(filter, /section\.param === 'gameType'/);
+      assert.ok(filter.includes(`${kind}Selected`));
+      assert.ok(filter.includes(`v-model="${model}"`));
+    }
   }
 });

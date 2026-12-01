@@ -17,6 +17,7 @@ export type AdminFetchGameType = Prisma.GameGetPayload<{
   include: {
     versions: {
       include: {
+        recompConsoleType: { select: { id: true; name: true } };
         installerAssets: { select: { id: true; name: true; targetPath: true } };
         setups: true;
         launches: {
@@ -76,6 +77,7 @@ export default defineEventHandler<
     include: {
       versions: {
         include: {
+          recompConsoleType: { select: { id: true, name: true } },
           installerAssets: {
             select: { id: true, name: true, targetPath: true },
             orderBy: { name: "asc" },
