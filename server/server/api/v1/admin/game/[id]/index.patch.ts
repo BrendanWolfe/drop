@@ -10,6 +10,10 @@ export default defineEventHandler(async (h3) => {
 
   const restOfTheBody = { ...body };
   delete restOfTheBody["id"];
+  // The lineup editor owns positions. Unstarring always clears any old slot.
+  delete restOfTheBody["featuredPosition"];
+  if (restOfTheBody.featured === false || restOfTheBody.featured?.set === false)
+    restOfTheBody.featuredPosition = null;
 
   const newObj = (
     await prisma.game.updateManyAndReturn({

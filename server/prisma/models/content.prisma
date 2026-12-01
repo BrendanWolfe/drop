@@ -41,7 +41,8 @@ model Game {
   ratings    GameRating[]
   ageRatings GameAgeRating[]
 
-  featured Boolean @default(false)
+  featured         Boolean @default(false)
+  featuredPosition Int?
 
   mIconObjectId           String // linked to objects in s3
   mBannerObjectId         String // linked to objects in s3

@@ -1,5 +1,9 @@
 import aclManager from "~/server/internal/acls";
 import prisma from "~/server/internal/db/database";
+import {
+  featuredGamesOrder,
+  featuredGamesWhere,
+} from "~/server/internal/store/featured";
 import { getAgeRestrictionFilter } from "~/server/internal/utils/ageRestrictions";
 
 export default defineEventHandler(async (h3) => {
@@ -9,11 +13,9 @@ export default defineEventHandler(async (h3) => {
   const ageFilter = await getAgeRestrictionFilter(user.id, user.admin);
 
   const games = await prisma.game.findMany({
-    where: {
-      featured: true,
-      type: "Game",
-      ...ageFilter,
-    },
+    where: ageFilter
+      ? { AND: [featuredGamesWhere, ageFilter] }
+      : featuredGamesWhere,
     select: {
       id: true,
       isEmulated: true,
@@ -34,9 +36,7 @@ export default defineEventHandler(async (h3) => {
         },
       },
     },
-    orderBy: {
-      created: "desc",
-    },
+    orderBy: featuredGamesOrder,
   });
 
   return games;

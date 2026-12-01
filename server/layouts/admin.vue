@@ -204,6 +204,7 @@ import {
   DocumentIcon,
   ArrowDownTrayIcon,
   CpuChipIcon,
+  StarIcon,
   ExclamationTriangleIcon,
 } from "@heroicons/vue/24/outline";
 import type { NavigationItem } from "~/composables/types";
@@ -226,6 +227,12 @@ const navigation: Array<NavigationItem & { icon: Component }> = [
     route: "/admin/library",
     prefix: "/admin/library",
     icon: ServerStackIcon,
+  },
+  {
+    label: $t("featuredGames.nav"),
+    route: "/admin/featured",
+    prefix: "/admin/featured",
+    icon: StarIcon,
   },
   {
     label: $t("emulators.title"),

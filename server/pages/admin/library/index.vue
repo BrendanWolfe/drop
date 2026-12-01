@@ -9,7 +9,16 @@
           {{ $t("library.admin.subheader") }}
         </p>
       </div>
-      <div class="mt-4 sm:ml-16 sm:mt-0 sm:flex-none">
+      <div
+        class="mt-4 flex flex-wrap items-center gap-2 sm:ms-4 sm:mt-0 sm:flex-none"
+      >
+        <NuxtLink
+          to="/admin/featured"
+          class="inline-flex items-center gap-1.5 rounded-md bg-zinc-800 px-3 py-2 text-sm font-semibold text-white hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+        >
+          <StarIcon class="size-4 text-blue-300" aria-hidden="true" />
+          {{ $t("featuredGames.title") }}
+        </NuxtLink>
         <NuxtLink
           to="/admin/library/sources"
           class="block rounded-md bg-blue-600 px-3 py-2 text-center text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:bg-blue-500 hover:scale-105 hover:shadow-lg hover:shadow-blue-500/25 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
@@ -270,7 +279,11 @@
             >
               {{ game.mName }}
               <button
+                v-if="game.type === 'Game'"
                 type="button"
+                :disabled="gameFeatureLoading[game.id]"
+                :aria-pressed="game.featured"
+                :aria-label="$t('featuredGames.star', { game: game.mName })"
                 :class="[
                   'rounded-full p-1 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2',
                   game.featured
@@ -673,21 +686,27 @@ async function deleteGame(id: string) {
 
 const gameFeatureLoading = ref<{ [key: string]: boolean }>({});
 async function featureGame(id: string) {
-  const gameIndex = libraryGames.value.findIndex((e) => e.id === id);
-  const game = libraryGames.value[gameIndex];
-  gameFeatureLoading.value[game.id] = true;
-
-  await $dropFetch(`/api/v1/admin/game/:id`, {
-    method: "PATCH",
-    params: {
-      id: game.id,
-    },
-    body: { featured: !game.featured },
-    failTitle: "Failed to feature/unfeature game",
-  });
-
-  libraryGames.value[gameIndex].featured = !game.featured;
-  gameFeatureLoading.value[game.id] = false;
+  const entry = games.value.find(({ game }) => game.id === id);
+  if (!entry || gameFeatureLoading.value[id]) return;
+  gameFeatureLoading.value[id] = true;
+  try {
+    const featured = !entry.game.featured;
+    await $dropFetch(`/api/v1/admin/game/:id`, {
+      method: "PATCH",
+      params: { id },
+      body: { featured },
+      failTitle: t("featuredGames.starError"),
+    });
+    const updated = games.value.find(({ game }) => game.id === id);
+    if (updated) updated.game.featured = featured;
+    if (!featured && currentFilters.value["metadata.featured"]) {
+      if (games.value.length === 1 && currentIndex.value > 0)
+        currentIndex.value--;
+      else await fetchPage();
+    }
+  } finally {
+    gameFeatureLoading.value[id] = false;
+  }
 }
 
 const currentFilters = ref<{ [key: string]: boolean }>({});

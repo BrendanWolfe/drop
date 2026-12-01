@@ -73,6 +73,7 @@ export default defineEventHandler(async (h3) => {
       rawFilters.push({
         where: {
           featured: true,
+          type: "Game",
         },
       });
     }
